@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * zack-ai-lab-safeguard (Antigravity Global Security Gate / 04 安全門禁)
+ * zack-ai-lab-safeguard (Antigravity Global Security Gate / 安全門禁)
  * - .env & sensitive key file isolation (read/write/shell)
  * - Hard pre-commit / pre-push / git-add secret & .env interception
  *

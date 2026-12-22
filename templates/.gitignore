@@ -1,4 +1,4 @@
-# Environment variables & secrets (04 安全門禁)
+# Environment variables & secrets (安全門禁)
 .env
 .env.*
 *.env

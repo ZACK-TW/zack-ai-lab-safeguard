@@ -1,4 +1,4 @@
-# zack-ai-lab-safeguard — 04 安全門禁
+# zack-ai-lab-safeguard — 安全門禁
 
 > **`.env` 密鑰隔離 · `hooks.json` 提交前硬攔截**
 >
