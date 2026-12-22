@@ -1,0 +1,40 @@
+# Environment variables & secrets (zack-ai-lab-safeguard)
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+!.env.dist
+
+# Keys, certificates & cloud credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+*firebase-adminsdk*.json
+serviceAccount*.json
+service-account*.json
+service_account*.json
+client_secret*.json
+credentials.json
+mcp_oauth_tokens.json
+
+# Dependencies & caches
+node_modules/
+npm-debug.log*
+.cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+.vscode/
+.idea/

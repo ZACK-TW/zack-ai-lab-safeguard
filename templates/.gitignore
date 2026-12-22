@@ -1,0 +1,44 @@
+# Environment variables & secrets (04 安全門禁)
+.env
+.env.*
+*.env
+!.env.example
+!.env.sample
+!.env.template
+!.env.dist
+
+# Keys, certificates & cloud credentials
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+*firebase-adminsdk*.json
+serviceAccount*.json
+service-account*.json
+service_account*.json
+client_secret*.json
+credentials.json
+mcp_oauth_tokens.json
+
+# Dependencies & build caches
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.cache/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/
+.idea/
