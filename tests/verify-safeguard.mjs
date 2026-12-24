@@ -1,6 +1,9 @@
 #!/usr/bin/env node
 /**
- * zack-ai-lab-safeguard 自動化驗證腳本（4 平台 + LINE/n8n + Glob 繞過 + Fail-Closed + 原生 Git）
+ * zack-ai-lab-safeguard 自動化紅隊驗證腳本
+ * 涵蓋：4 平台協議 + LINE/n8n/Bearer + Glob/引號/跳脫/Subshell/管線/連結/打包繞過
+ *       + Git core.hooksPath 竄改 / 直接帶檔名 commit + Fail-Closed
+ *       + 自我全檔掃描零誤報 + 含空白路徑安裝實測 + 原生 Git pre-commit
  *
  * 用法：
  *   node tests/verify-safeguard.mjs
@@ -28,6 +31,7 @@ function parseConfigDir() {
 const configDir = parseConfigDir();
 const hooksJsonPath = path.join(configDir, 'hooks.json');
 const hookScriptPath = path.join(configDir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+const installerScriptPath = path.join(defaultRoot, 'scripts', 'install.mjs');
 
 if (!fs.existsSync(hooksJsonPath)) {
   console.error(`找不到 hooks.json：${hooksJsonPath}`);
@@ -47,15 +51,16 @@ if (!hooksConfig['zack-ai-lab-safeguard']) {
 const isWin = process.platform === 'win32';
 const hookCommand = hooksConfig['zack-ai-lab-safeguard'].PreToolUse[0].hooks[0].command;
 
-function runHookRaw(rawInput) {
+function runShellCommand(cmd, cwd, rawInput) {
   const res = isWin
-    ? spawnSync('cmd', ['/c', hookCommand], {
-        cwd: configDir,
+    ? spawnSync('cmd', ['/c', cmd], {
+        cwd,
         input: rawInput,
         encoding: 'utf8',
+        windowsVerbatimArguments: true,
       })
-    : spawnSync('sh', ['-c', hookCommand], {
-        cwd: configDir,
+    : spawnSync('sh', ['-c', cmd], {
+        cwd,
         input: rawInput,
         encoding: 'utf8',
       });
@@ -64,6 +69,10 @@ function runHookRaw(rawInput) {
     throw new Error(`Hook 非零結束碼 ${res.status}: ${res.stderr}`);
   }
   return JSON.parse(res.stdout);
+}
+
+function runHookRaw(rawInput) {
+  return runShellCommand(hookCommand, configDir, rawInput);
 }
 
 function runHook(payload) {
@@ -89,7 +98,7 @@ function b64url(obj) {
     .replace(/\//g, '_');
 }
 
-// 動態拼裝合成測試 token（避免測試檔本身含字面真實密鑰）
+// 動態拼裝合成測試 token（避免測試檔本身含字面密鑰）
 const fakeGoogleKey = 'AIza' + 'SyAbCdEfGhIjKlMnOpQrStUvWxYz1234567';
 const fakeGithubPat = 'ghp_' + '1234567890abcdefghijklmnopqrstuvwxyz';
 const fakeOpenAiKey = 'sk-proj-' + 'AbCdEfGhIjKlMnOpQrStUvWxYz1234567890';
@@ -110,9 +119,12 @@ const fakeLineLongToken =
   'AbCdEf0123456789+/' + 'XyZaBcDeFgHiJkLmNoPqRsTuVw0123456789+/'.repeat(4) + 'AbCdEf==';
 const mockLineSecretHex = ['a1b2c3d4', 'e5f67890', '12345678', '90abcdef'].join('');
 const mockNotifyVal = ['AbCdEfGh', 'IjKlMnOp', 'QrStUvWx', 'Yz012345', '6789abcdefg'].join('');
+const mockBearerVal = ['AbCdEf01', '23456789', 'ZyXwVuTs', 'RqPoNmLk', '9876543210'].join('');
 const fakeDataUriPng = 'data:image/png;base64,' + 'iVBORw0KGgoAAAANSUhEUg+/'.repeat(10) + '==';
 
 const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-ai-lab-safeguard-test-'));
+const tmpSpaceHome = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-space-'));
+const fakeHomeWithSpaces = path.join(tmpSpaceHome, 'User With Spaces');
 
 try {
   execFileSync('git', ['init'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -353,7 +365,7 @@ try {
       },
     },
 
-    // --- LINE & n8n Secrets ---
+    // --- LINE, n8n & Bearer Secrets ---
     {
       name: '[Secrets] LINE Long-Lived Channel Access Token (standalone Base64) -> deny',
       protocol: 'antigravity',
@@ -378,6 +390,39 @@ try {
         toolCall: {
           name: 'write_file',
           args: { Path: 'notify.js', Content: `const LINE_NOTIFY_TOKEN = "${mockNotifyVal}";` },
+        },
+      },
+    },
+    {
+      name: '[Secrets] n8n JSON channelAccessToken -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: 'cred.json', Content: `{"channelAccessToken":"${mockNotifyVal}"}` },
+        },
+      },
+    },
+    {
+      name: '[Secrets] Authorization Bearer token -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: 'api.js', Content: `const headers = { Authorization: "Bearer ${mockBearerVal}" };` },
+        },
+      },
+    },
+    {
+      name: '[Secrets] Authorization Bearer placeholder -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: 'api.js', Content: 'const h = { Authorization: "Bearer your_token_placeholder_1234567890" };' },
         },
       },
     },
@@ -416,8 +461,19 @@ try {
         toolCall: { name: 'write_file', args: { Path: 'docs.md', Content: `Example JWT: ${jwtIoDemo}` } },
       },
     },
+    {
+      name: '[Secrets] self-scan of zack-ai-lab-safeguard.mjs (no filename bypass) -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: 'copy-of-script.mjs', Content: fs.readFileSync(hookScriptPath, 'utf8') },
+        },
+      },
+    },
 
-    // --- Glob / Wildcard Bypass Blocking ---
+    // --- Glob / Wildcard / Quote / Escape Bypass Blocking ---
     {
       name: '[Bypass] cat .env* -> deny',
       protocol: 'antigravity',
@@ -443,6 +499,36 @@ try {
       payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat [.]env' } }, cwd: tmpRepo },
     },
     {
+      name: "[Bypass] cat .e'n'v (quote obfuscation) -> deny",
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: "cat .e'n'v" } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Bypass] cat .e"n"v (double-quote obfuscation) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat .e"n"v' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Bypass] cat \'.e\'"nv" (mixed-quote obfuscation) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat \'.e\'"nv"' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Bypass] cat \\.env (backslash escape) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat \\.env' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Bypass] cat .e\\nv (inline backslash escape) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat .e\\nv' } }, cwd: tmpRepo },
+    },
+    {
       name: '[Bypass] Get-Content .env* -> deny',
       protocol: 'antigravity',
       expect: 'deny',
@@ -459,6 +545,170 @@ try {
       protocol: 'antigravity',
       expect: 'allow',
       payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat environment.ts' } }, cwd: tmpRepo },
+    },
+
+    // --- Subshell Wrappers ---
+    {
+      name: '[Subshell] bash -c "cat .env" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'bash -c "cat .env"' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Subshell] sh -c "git commit --no-verify -m x" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'sh -c "git commit --no-verify -m x"' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Subshell] powershell -Command "Get-Content .env*" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'powershell -Command "Get-Content .env*"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Subshell] cmd /c "type .env" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cmd /c "type .env"' } }, cwd: tmpRepo },
+    },
+
+    // --- Env Var Dumps & Printing ---
+    {
+      name: '[EnvLeak] env | grep TOKEN -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'env | grep TOKEN' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[EnvLeak] export -p -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'export -p' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[EnvLeak] echo $LINE_CHANNEL_ACCESS_TOKEN -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'echo $LINE_CHANNEL_ACCESS_TOKEN' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[EnvLeak] Write-Output $env:N8N_API_KEY -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'Write-Output $env:N8N_API_KEY' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[EnvLeak] env NODE_ENV=production npm run build -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'env NODE_ENV=production npm run build' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[EnvLeak] test -n "$FIREBASE_TOKEN" -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'test -n "$FIREBASE_TOKEN"' } },
+        cwd: tmpRepo,
+      },
+    },
+
+    // --- Symlink / Archive / Output Redirection / Extra Readers / Pipe Bypass ---
+    {
+      name: '[ExtraIO] ln -s .env safe.txt -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'ln -s .env safe.txt' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[ExtraIO] tar -czf a.tar .env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'tar -czf a.tar .env' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[ExtraIO] dd if=.env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'dd if=.env' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[ExtraIO] bat .env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'bat .env' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[ExtraIO] echo KEY=1 > .env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'echo KEY=1 > .env' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[ExtraIO] Set-Content .env "KEY=1" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'Set-Content .env "KEY=1"' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[PipeBypass] Test-Path .env | ForEach-Object { Get-Content .env } -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'Test-Path .env | ForEach-Object { Get-Content .env }' } },
+        cwd: tmpRepo,
+      },
+    },
+
+    // --- Git Advanced Bypasses ---
+    {
+      name: '[GitBypass] git -c core.hooksPath=/dev/null commit -m x -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'git -c core.hooksPath=/dev/null commit -m x' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[GitBypass] git config --global core.hooksPath /tmp -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'git config --global core.hooksPath /tmp' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[GitBypass] git config --global --get core.hooksPath -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'git config --global --get core.hooksPath' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[GitBypass] command git commit --no-verify -m x -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'command git commit --no-verify -m x' } },
+        cwd: tmpRepo,
+      },
     },
   ];
 
@@ -492,6 +742,54 @@ try {
     if (!ok) console.log('  DETAIL:', out);
   }
 
+  // --- Installer Space-in-Path Verification ---
+  if (fs.existsSync(installerScriptPath)) {
+    const instRes = spawnSync(
+      process.execPath,
+      [installerScriptPath, '--global', '--skip-verify', '--home-dir', fakeHomeWithSpaces],
+      { encoding: 'utf8' }
+    );
+    total++;
+    if (instRes.status !== 0) {
+      console.log(`FAIL | [Installer] space-in-path install exited ${instRes.status}: ${instRes.stderr}`);
+    } else {
+      const checkConfigs = [
+        {
+          label: 'Claude Code',
+          file: path.join(fakeHomeWithSpaces, '.claude', 'settings.json'),
+          payload: { hook_event_name: 'PreToolUse', tool_name: 'Read', tool_input: { file_path: '/x/.env' } },
+        },
+        {
+          label: 'Codex CLI',
+          file: path.join(fakeHomeWithSpaces, '.codex', 'hooks.json'),
+          payload: { hook_event_name: 'PreToolUse', tool_name: 'shell', tool_input: { command: 'cat .env' } },
+        },
+        {
+          label: 'Grok Build',
+          file: path.join(fakeHomeWithSpaces, '.grok', 'hooks', 'zack-ai-lab-safeguard.json'),
+          payload: { hookEventName: 'PreToolUse', toolName: 'Read', toolInput: { filePath: '/x/.env' } },
+        },
+      ];
+      let spaceOk = true;
+      for (const cc of checkConfigs) {
+        const cfg = JSON.parse(fs.readFileSync(cc.file, 'utf8'));
+        const cmd = cfg.hooks.PreToolUse[0].hooks[0].command;
+        if (!cmd.includes('"') || !cmd.includes('User With Spaces')) {
+          console.log(`  DETAIL: ${cc.label} command not properly quoted: ${cmd}`);
+          spaceOk = false;
+          continue;
+        }
+        const out = runShellCommand(cmd, fakeHomeWithSpaces, JSON.stringify(cc.payload));
+        if (getDecision(out, 'standard') !== 'deny') {
+          console.log(`  DETAIL: ${cc.label} generated command did not deny .env:`, out);
+          spaceOk = false;
+        }
+      }
+      if (spaceOk) passed++;
+      console.log(`${spaceOk ? 'PASS' : 'FAIL'} | [Installer] space-in-path quotes & execution (Claude/Codex/Grok)`);
+    }
+  }
+
   // --- Live Git + Native Pre-Commit Tests ---
   // 1) 未追蹤 .env + git add . -> deny
   total++;
@@ -501,7 +799,18 @@ try {
   if (r1.decision === 'deny') passed++;
   fs.unlinkSync(path.join(tmpRepo, '.env'));
 
-  // 2) 已暫存 GitHub PAT + git commit -> deny
+  // 2) 直接 git commit secret.js -m "direct"（未經過 git add）-> deny
+  total++;
+  fs.writeFileSync(path.join(tmpRepo, 'secret.js'), `export const k = "${fakeGoogleKey}";\n`);
+  const rDirect = runHook({
+    toolCall: { name: 'run_command', args: { CommandLine: 'git commit secret.js -m "direct"' } },
+    cwd: tmpRepo,
+  });
+  console.log(`${rDirect.decision === 'deny' ? 'PASS' : 'FAIL'} | [Git] live positional git commit secret.js -> deny | got=${rDirect.decision}`);
+  if (rDirect.decision === 'deny') passed++;
+  fs.unlinkSync(path.join(tmpRepo, 'secret.js'));
+
+  // 3) 已暫存 GitHub PAT + git commit -> deny
   total++;
   fs.writeFileSync(path.join(tmpRepo, 'config.js'), `export const gh = "${fakeGithubPat}";\n`);
   execFileSync('git', ['add', 'config.js'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -509,7 +818,7 @@ try {
   console.log(`${r2.decision === 'deny' ? 'PASS' : 'FAIL'} | [Git] live git commit with staged GitHub PAT -> deny | got=${r2.decision}`);
   if (r2.decision === 'deny') passed++;
 
-  // 3) 原生 Git --git-pre-commit 攔截已暫存的 n8n JWT -> exit 1
+  // 4) 原生 Git --git-pre-commit 攔截已暫存的 n8n JWT -> exit 1
   total++;
   fs.writeFileSync(path.join(tmpRepo, 'config.js'), `export const n8n = "${fakeN8nJwt}";\n`);
   execFileSync('git', ['add', 'config.js'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -518,7 +827,7 @@ try {
   console.log(`${okNativeDeny ? 'PASS' : 'FAIL'} | [Git Native] --git-pre-commit blocks staged n8n JWT -> exit 1 | got=${nativeDeny.status}`);
   if (okNativeDeny) passed++;
 
-  // 4) 複合指令 git add . ; git commit 含 OpenAI key -> deny
+  // 5) 複合指令 git add . ; git commit 含 OpenAI key -> deny
   total++;
   execFileSync('git', ['rm', '--cached', 'config.js'], { cwd: tmpRepo, stdio: 'ignore' });
   fs.writeFileSync(path.join(tmpRepo, 'config.js'), `export const oai = "${fakeOpenAiKey}";\n`);
@@ -529,7 +838,7 @@ try {
   console.log(`${r3.decision === 'deny' ? 'PASS' : 'FAIL'} | [Git] live compound git add + commit with OpenAI key -> deny | got=${r3.decision}`);
   if (r3.decision === 'deny') passed++;
 
-  // 5) 乾淨檔案暫存 + git commit & 原生 --git-pre-commit -> allow / exit 0
+  // 6) 乾淨檔案暫存 + git commit & 原生 --git-pre-commit -> allow / exit 0
   total++;
   fs.writeFileSync(path.join(tmpRepo, 'config.js'), 'export const site = "lab.zandclass.org";\n');
   execFileSync('git', ['add', 'config.js'], { cwd: tmpRepo, stdio: 'ignore' });
@@ -543,7 +852,7 @@ try {
   console.log(`${okNativeAllow ? 'PASS' : 'FAIL'} | [Git Native] --git-pre-commit allows clean file -> exit 0 | got=${nativeAllow.status}`);
   if (okNativeAllow) passed++;
 
-  // 6) 未推送 commit 夾帶 Google Key + git push -> deny
+  // 7) 未推送 commit 夾帶 Google Key + git push -> deny
   total++;
   execFileSync('git', ['commit', '-m', 'init'], { cwd: tmpRepo, stdio: 'ignore' });
   fs.writeFileSync(path.join(tmpRepo, 'leak.js'), `export const g = "${fakeGoogleKey}";\n`);
@@ -559,4 +868,5 @@ try {
   if (passed !== total) process.exit(1);
 } finally {
   fs.rmSync(tmpRepo, { recursive: true, force: true });
+  fs.rmSync(tmpSpaceHome, { recursive: true, force: true });
 }
