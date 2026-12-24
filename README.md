@@ -1,4 +1,4 @@
-# zack-ai-lab-safeguard v3.0 — 安全門禁
+# zack-ai-lab-safeguard v3.1 — 安全門禁
 
 > **繁體中文** | [English](./README.en.md)
 
@@ -13,7 +13,7 @@
 | 平台 | 全域設定位置 | 專案設定位置 | 協議相容細節 |
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | `toolCall` 協議（含 `view_file_outline` / `view_code_item`），嚴格 protojson 輸出 |
-| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input`（`Bash` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`），標準 `hookSpecificOutput` 輸出 |
+| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input`（`Bash` / `PowerShell` / `pwsh` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`），標準 `hookSpecificOutput` 輸出 |
 | **OpenAI Codex CLI** | `~/.codex/hooks.json` | `.codex/hooks.json` | 支援 `Bash` / `shell`（字串與陣列指令）、`apply_patch` 與對齊工具名稱；安裝後於 Codex 執行 `/hooks` 信任即可啟用 |
 | **Grok Build** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | 同時相容 camelCase（`toolName`/`toolInput`）與 snake_case，專案內需 `/hooks-trust` 或 `--trust` |
 | **原生 Git 雙鎖** | `git config --global core.hooksPath` | `.git/hooks/{pre-commit,pre-push}` | 獨立於 AI 工具外的硬防線；`pre-push` 完整解析 Git stdin 推送信號（含非 HEAD 分支，自動略過刪分支） |
@@ -61,13 +61,15 @@ zack-ai-lab-safeguard/
      - 巢狀 Subshell 與 PowerShell 編碼指令：`bash -c "cd . ; cat .env"`、`sh -c "true | git push"`、`powershell -EncodedCommand ...`、`pwsh -ec ...`
      - 環境變數外洩與管道／替換：`env`、`echo ok | env`、`echo $(env)`、`echo y | git commit --no-verify`、`python -c "print(os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))"`、`node -e "console.log(process.env)"`（不誤擋 `process.env.NODE_ENV`、`env NODE_ENV=production npm run build`、`ls -la .*`）
      - 腳本字串拼接讀檔與 Shell 寫檔密鑰掃描：`fs.readFileSync('.e'+'nv')`、`open('.env' + '.local')`、`echo "k='n8n_api_...'" > config.js`
+     - 間接讀取防護：`grep -r TOKEN .`、`findstr /s`、`rg --hidden / -u / --no-ignore`、`docker compose config`（無 `--no-interpolate`）、`docker inspect ... Env` 與含 `.env` 資料夾內的密鑰 `Grep` 查詢（同時保留 `Grep { pattern: ".env" }` 搜尋程式碼文字不誤擋，以及 `grep -r --exclude='.env*'` / `glob: "*.ts"` 放行）
      - Git 讀檔命令：`git diff --no-index /dev/null .env`、`git show HEAD:.env`、`git grep KEY .env`
-3. **Git 暫存／提交／推送與防竄改硬攔截（Agent + 原生 Git 雙鎖）**
+3. **Git 暫存／提交／推送、防竄改與既有 Hook 無損串接（Agent + 原生 Git 雙鎖）**
    - 支援非 ASCII／中文檔名（`core.quotepath=false`），攔截 `git add .env*`、全域 `git add .`、`git commit`（含 `-a` 與直接帶檔名）與 `git push`。
    - 原生 `pre-push` 完整解析 Git stdin `<local_ref> <local_oid> <remote_ref> <remote_oid>`，支援檢查非 HEAD 分支推送信號並略過刪分支。
+   - **自動備份與串接**：`--project --git-hook` 會在安裝前備份既有 `pre-commit` / `pre-push` 為 `.pre-safeguard`（解除安裝時自動還原）；全域 `core.hooksPath` 通過安全檢查後也會自動串接該專案自己的 `.git/hooks/*`。
    - 攔截 `--no-verify` / `-n`、`command git ...`、`git -c core.hooksPath=/dev/null`、`git config core.hooksPath` 竄改。
 4. **自我保護與遮蔽稽核日誌（Audit Log）**
-   - 阻擋 Agent 透過 `write_file` / `edit_file` / `apply_patch` 或 `rm` / `mv` / `sed` / `>` 直接竄改本機**已安裝**的全域門禁檔案（不影響本專案原始碼開發與 `install.mjs` 更新）。
+   - 阻擋 Agent 透過 `write_file` / `edit_file` / `apply_patch` 或 `rm` / `mv` / `sed` / `>` 修改本機**已安裝**的全域設定（含 `~/.claude/settings.json`、`~/.claude/settings.local.json`）以及任何專案內已安裝的 `.claude/`、`.agents/`、`.codex/`、`.grok/`、`.git/hooks/` 門禁檔案與 `.gitconfig` `hooksPath`（不影響本專案原始碼開發與 `install.mjs` 更新）。
    - 每次攔截會以 JSONL 寫入遮蔽後摘要（不含原始密鑰）至 `~/.zack-ai-lab-safeguard/audit.jsonl`（超過 1 MB 自動輪替；可用 `SAFEGUARD_AUDIT=0` 停用）。
 5. **Fail-Closed 與誠實的安全邊界**
    - 腳本內遇到空輸入、壞 JSON、未知格式、例外或 Git 異常一律明確回傳 `deny`。

@@ -1,18 +1,52 @@
 #!/bin/sh
-# zack-ai-lab-safeguard — Native Git pre-commit hard gate (Fail-Closed)
+# zack-ai-lab-safeguard v3.1 — Native Git pre-commit hard gate (Fail-Closed + Hook Chaining)
 # Runs independently of Antigravity / Claude Code / Codex / Grok Build.
 
 SCRIPT_PATH="__SAFEGUARD_SCRIPT_PATH__"
+HOOK_SCOPE="__SAFEGUARD_HOOK_SCOPE__"
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "🔒 [安全門禁] Fail-Closed：找不到 node，無法執行提交前密鑰檢查，已中止 commit。" >&2
+  echo "🔒 [安全門禁 v3.1] Fail-Closed：找不到 node，無法執行提交前密鑰檢查，已中止 commit。" >&2
   exit 1
 fi
 
 if [ ! -f "$SCRIPT_PATH" ]; then
-  echo "🔒 [安全門禁] Fail-Closed：找不到門禁腳本 $SCRIPT_PATH，已中止 commit。" >&2
+  echo "🔒 [安全門禁 v3.1] Fail-Closed：找不到門禁腳本 $SCRIPT_PATH，已中止 commit。" >&2
   exit 1
 fi
 
 node "$SCRIPT_PATH" --git-pre-commit
-exit $?
+STATUS=$?
+if [ "$STATUS" -ne 0 ]; then
+  exit "$STATUS"
+fi
+
+# Chain existing project hook after safeguard passes:
+# 1. Sibling backup hook created by `install.mjs --project --git-hook`
+BACKUP_HOOK="$0.pre-safeguard"
+if [ -f "$BACKUP_HOOK" ]; then
+  if [ -x "$BACKUP_HOOK" ]; then
+    "$BACKUP_HOOK" "$@"
+  else
+    sh "$BACKUP_HOOK" "$@"
+  fi
+  exit $?
+fi
+
+# 2. When installed globally via core.hooksPath, also run the repo's local .git/hooks/pre-commit
+if [ "$HOOK_SCOPE" = "global" ]; then
+  GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  LOCAL_HOOK="${GIT_COMMON_DIR}/hooks/pre-commit"
+  if [ -n "$GIT_COMMON_DIR" ] && [ -f "$LOCAL_HOOK" ]; then
+    if ! grep -q "zack-ai-lab-safeguard" "$LOCAL_HOOK" 2>/dev/null; then
+      if [ -x "$LOCAL_HOOK" ]; then
+        "$LOCAL_HOOK" "$@"
+      else
+        sh "$LOCAL_HOOK" "$@"
+      fi
+      exit $?
+    fi
+  fi
+fi
+
+exit 0

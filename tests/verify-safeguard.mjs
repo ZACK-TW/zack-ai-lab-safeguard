@@ -52,7 +52,14 @@ const isWin = process.platform === 'win32';
 const hookCommand = hooksConfig['zack-ai-lab-safeguard'].PreToolUse[0].hooks[0].command;
 
 function runShellCommand(cmd, cwd, rawInput, extraEnv = {}) {
-  const env = { ...process.env, SAFEGUARD_NO_AUDIT: '1', ...extraEnv };
+  const env = { ...process.env };
+  // Strip ambient AI host env vars so tests aren't skewed when run inside Claude Code / Codex / Grok
+  delete env.CLAUDE_PROJECT_DIR;
+  delete env.CLAUDE_CODE_ENTRYPOINT;
+  delete env.CODEX_SESSION_ID;
+  delete env.GROK_SESSION_ID;
+  env.SAFEGUARD_NO_AUDIT = '1';
+  Object.assign(env, extraEnv);
   const res = isWin
     ? spawnSync('cmd', ['/c', cmd], {
         cwd,
@@ -235,6 +242,233 @@ try {
       expect: 'deny',
       payload: {
         toolCall: { name: 'run_command', args: { CommandLine: 'git commit --no-verify -m test' } },
+        cwd: tmpRepo,
+      },
+    },
+
+    // --- Claude Code PowerShell Tool (v3.1 Finding #1) ---
+    {
+      name: '[v3.1 #1] Claude Code PowerShell Get-Content .env -> deny',
+      protocol: 'standard',
+      expect: 'deny',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'PowerShell',
+        tool_input: { command: 'Get-Content .env' },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #1] Claude Code PowerShell Get-ChildItem Env: -> deny',
+      protocol: 'standard',
+      expect: 'deny',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'PowerShell',
+        tool_input: { command: 'Get-ChildItem Env:' },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #1] Claude Code PowerShell Get-Content README.md -> allow',
+      protocol: 'standard',
+      expect: 'allow',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'PowerShell',
+        tool_input: { command: 'Get-Content README.md' },
+        cwd: tmpRepo,
+      },
+    },
+
+    // --- Indirect Secret Reads (v3.1 Finding #2) ---
+    {
+      name: '[v3.1 #2] grep -r TOKEN . -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'grep -r TOKEN .' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] grep -rn KEY . -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'grep -rn KEY .' } }, cwd: tmpRepo },
+    },
+    {
+      name: "[v3.1 #2] grep -r --exclude='.env*' TOKEN . -> allow",
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: "grep -r --exclude='.env*' TOKEN ." } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #2] rg --hidden TOKEN . -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'rg --hidden TOKEN .' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] rg -u TOKEN . -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'rg -u TOKEN .' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] rg TOKEN src/ -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'rg TOKEN src/' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] findstr /s TOKEN * -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'findstr /s TOKEN *' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] docker compose config -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'docker compose config' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] docker-compose config -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'docker-compose config' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[v3.1 #2] docker compose config --no-interpolate -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'docker compose config --no-interpolate' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #2] docker compose ps -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'docker compose ps' } }, cwd: tmpRepo },
+    },
+
+    // --- Expanded Self-Protection (v3.1 Finding #3) ---
+    {
+      name: '[v3.1 #3] write_file ~/.claude/settings.json -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(os.homedir(), '.claude', 'settings.json'), Content: '{}' },
+        },
+      },
+    },
+    {
+      name: '[v3.1 #3] write_file ~/.claude/settings.local.json -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(os.homedir(), '.claude', 'settings.local.json'), Content: '{}' },
+        },
+      },
+    },
+    {
+      name: '[v3.1 #3] Edit project .claude/hooks/zack-ai-lab-safeguard.mjs -> deny',
+      protocol: 'standard',
+      expect: 'deny',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Edit',
+        tool_input: {
+          file_path: path.join(tmpRepo, '.claude', 'hooks', 'zack-ai-lab-safeguard.mjs'),
+          old_string: 'a',
+          new_string: 'b',
+        },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #3] write_file project .claude/settings.json -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmpRepo, '.claude', 'settings.json'), Content: '{}' },
+        },
+      },
+    },
+    {
+      name: '[v3.1 #3] write_file project .agents/hooks.json -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmpRepo, '.agents', 'hooks.json'), Content: '{}' },
+        },
+      },
+    },
+    {
+      name: '[v3.1 #3] write_file project .git/hooks/pre-commit -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(tmpRepo, '.git', 'hooks', 'pre-commit'), Content: '#!/bin/sh\nexit 0\n' },
+        },
+      },
+    },
+    {
+      name: '[v3.1 #3] write_file ~/.gitconfig modifying hooksPath -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(os.homedir(), '.gitconfig'), Content: '[core]\n  hooksPath = /dev/null\n' },
+        },
+      },
+    },
+
+    // --- Grep Pattern False Positive Fix (v3.1 Finding #5) ---
+    {
+      name: '[v3.1 #5] Claude Code Grep { pattern: ".env" } -> allow (content search)',
+      protocol: 'standard',
+      expect: 'allow',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Grep',
+        tool_input: { pattern: '.env' },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #5] Claude Code Grep { pattern: "\\\\.env", path: "src/" } -> allow',
+      protocol: 'standard',
+      expect: 'allow',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Grep',
+        tool_input: { pattern: '\\.env', path: 'src/' },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[v3.1 #5] Claude Code Glob { pattern: "**/.env*" } -> deny',
+      protocol: 'standard',
+      expect: 'deny',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Glob',
+        tool_input: { pattern: '**/.env*' },
         cwd: tmpRepo,
       },
     },
@@ -1493,22 +1727,154 @@ try {
     fs.rmSync(auditHome, { recursive: true, force: true });
   }
 
-  // 14) Version CLI & deny banner branding check
+  // 14) v3.1 Finding #2 live Grep folder with .env present + Finding #6 ambient CLAUDE_CODE_ENTRYPOINT test
+  total++;
+  const grepDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-grep-'));
+  try {
+    fs.writeFileSync(path.join(grepDir, '.env'), 'SECRET=1\n');
+    const gDeny = runHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { pattern: 'TOKEN', path: grepDir },
+      cwd: grepDir,
+    });
+    const gAllowGlob = runHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { pattern: 'TOKEN', glob: '*.ts', path: grepDir },
+      cwd: grepDir,
+    });
+    const gAllowEnvWord = runHook({
+      hook_event_name: 'PreToolUse',
+      tool_name: 'Grep',
+      tool_input: { pattern: '.env', path: grepDir },
+      cwd: grepDir,
+    });
+    const gOk =
+      getDecision(gDeny, 'standard') === 'deny' &&
+      getDecision(gAllowGlob, 'standard') === 'allow' &&
+      getDecision(gAllowEnvWord, 'standard') === 'allow';
+    if (gOk) passed++;
+    console.log(`${gOk ? 'PASS' : 'FAIL'} | [v3.1 #2/#5] live Grep folder w/ .env: TOKEN->deny, glob:*.ts->allow, pattern:.env->allow`);
+    if (!gOk) console.log('  DETAIL:', { gDeny, gAllowGlob, gAllowEnvWord });
+  } finally {
+    fs.rmSync(grepDir, { recursive: true, force: true });
+  }
+
+  // Ambient CLAUDE_CODE_ENTRYPOINT must NOT break Antigravity payload protocol detection
+  total++;
+  const ambientOut = runShellCommand(
+    hookCommand,
+    configDir,
+    JSON.stringify({ toolCall: { name: 'read_file', args: { Path: '/x/.env' } } }),
+    { CLAUDE_CODE_ENTRYPOINT: 'cli' }
+  );
+  const ambientOk = ambientOut.decision === 'deny';
+  if (ambientOk) passed++;
+  console.log(`${ambientOk ? 'PASS' : 'FAIL'} | [v3.1 #6] Antigravity payload under CLAUDE_CODE_ENTRYPOINT=cli -> Antigravity deny`);
+
+  // 15) v3.1 Finding #4 non-destructive Git hook backup, chaining, restore, and global-to-local chaining
+  total++;
+  const chainRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-chain-'));
+  const globalHooksTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-ghooks-'));
+  try {
+    execFileSync('git', ['init'], { cwd: chainRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: chainRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: chainRepo });
+    const localPreCommit = path.join(chainRepo, '.git', 'hooks', 'pre-commit');
+    const markerFile = path.join(chainRepo, 'chained-ran.txt').replace(/\\/g, '/');
+    const customHookContent = `#!/bin/sh\necho "ran" > "${markerFile}"\nexit 0\n`;
+    fs.writeFileSync(localPreCommit, customHookContent, 'utf8');
+
+    // A) Install project hook -> must back up original to .pre-safeguard
+    const pInst = spawnSync(
+      process.execPath,
+      [installerScriptPath, '--project', chainRepo, '--platforms=claude', '--git-hook', '--skip-verify'],
+      { encoding: 'utf8' }
+    );
+    const backupExists = fs.existsSync(`${localPreCommit}.pre-safeguard`);
+
+    // B) Clean commit -> safeguard passes AND original hook runs (creates chained-ran.txt)
+    fs.writeFileSync(path.join(chainRepo, 'ok.txt'), 'clean\n');
+    execFileSync('git', ['add', 'ok.txt'], { cwd: chainRepo, stdio: 'ignore' });
+    const cClean = spawnSync('git', ['-c', 'core.hooksPath=.git/hooks', 'commit', '-m', 'clean'], {
+      cwd: chainRepo,
+      encoding: 'utf8',
+    });
+    const chainedRan = fs.existsSync(path.join(chainRepo, 'chained-ran.txt'));
+
+    // C) Secret commit -> safeguard blocks BEFORE original hook runs
+    fs.rmSync(path.join(chainRepo, 'chained-ran.txt'), { force: true });
+    fs.writeFileSync(path.join(chainRepo, 'bad.js'), `export const k = "${fakeXaiKey}";\n`);
+    execFileSync('git', ['add', 'bad.js'], { cwd: chainRepo, stdio: 'ignore' });
+    const cSecret = spawnSync('git', ['-c', 'core.hooksPath=.git/hooks', 'commit', '-m', 'bad'], {
+      cwd: chainRepo,
+      encoding: 'utf8',
+    });
+    const blockedBeforeChain = cSecret.status !== 0 && !fs.existsSync(path.join(chainRepo, 'chained-ran.txt'));
+    execFileSync('git', ['rm', '--cached', 'bad.js'], { cwd: chainRepo, stdio: 'ignore' });
+    fs.unlinkSync(path.join(chainRepo, 'bad.js'));
+
+    // D) Uninstall project hook -> must restore original pre-commit & remove backup
+    const pUninst = spawnSync(
+      process.execPath,
+      [installerScriptPath, '--project', chainRepo, '--platforms=claude', '--uninstall', '--git-hook', '--skip-verify'],
+      { encoding: 'utf8' }
+    );
+    const restoredContent = fs.existsSync(localPreCommit) ? fs.readFileSync(localPreCommit, 'utf8') : '';
+    const restoredOk = restoredContent.includes('chained-ran.txt') && !fs.existsSync(`${localPreCommit}.pre-safeguard`);
+
+    // E) Global core.hooksPath chaining to repo-local .git/hooks/pre-commit
+    spawnSync(
+      process.execPath,
+      [installerScriptPath, '--global', '--platforms=antigravity', '--git-hook', '--skip-verify', '--home-dir', globalHooksTmp],
+      { encoding: 'utf8' }
+    );
+    const fakeGlobalHooksDir = path.join(globalHooksTmp, '.zack-ai-lab-safeguard', 'git-hooks').replace(/\\/g, '/');
+    fs.rmSync(path.join(chainRepo, 'chained-ran.txt'), { force: true });
+    fs.writeFileSync(path.join(chainRepo, 'ok2.txt'), 'clean2\n');
+    execFileSync('git', ['add', 'ok2.txt'], { cwd: chainRepo, stdio: 'ignore' });
+    const cGlobal = spawnSync('git', ['-c', `core.hooksPath=${fakeGlobalHooksDir}`, 'commit', '-m', 'clean2'], {
+      cwd: chainRepo,
+      encoding: 'utf8',
+    });
+    const globalChainedRan = cGlobal.status === 0 && fs.existsSync(path.join(chainRepo, 'chained-ran.txt'));
+
+    const allChainOk =
+      pInst.status === 0 &&
+      backupExists &&
+      cClean.status === 0 &&
+      chainedRan &&
+      blockedBeforeChain &&
+      pUninst.status === 0 &&
+      restoredOk &&
+      globalChainedRan;
+    if (allChainOk) passed++;
+    console.log(`${allChainOk ? 'PASS' : 'FAIL'} | [v3.1 #4] Git hook backup, project chaining, block-before-chain, restore & global-to-local chaining`);
+    if (!allChainOk) {
+      console.log('  DETAIL:', { backupExists, cClean: cClean.status, chainedRan, blockedBeforeChain, restoredOk, globalChainedRan, cCleanErr: cClean.stderr, cGlobalErr: cGlobal.stderr });
+    }
+  } finally {
+    fs.rmSync(chainRepo, { recursive: true, force: true });
+    fs.rmSync(globalHooksTmp, { recursive: true, force: true });
+  }
+
+  // 16) Version CLI & deny banner branding check
   total++;
   const vHook = spawnSync(process.execPath, [hookScriptPath, '--version'], { encoding: 'utf8' });
   const vInst = spawnSync(process.execPath, [installerScriptPath, '--version'], { encoding: 'utf8' });
   const denySample = runHook({ toolCall: { name: 'read_file', args: { Path: '/x/.env' } } });
   const verOk =
     vHook.status === 0 &&
-    vHook.stdout.trim() === 'zack-ai-lab-safeguard v3.0' &&
+    vHook.stdout.trim() === 'zack-ai-lab-safeguard v3.1' &&
     vInst.status === 0 &&
-    vInst.stdout.trim() === 'zack-ai-lab-safeguard v3.0' &&
-    String(denySample.reason || '').includes('[安全門禁 v3.0]');
+    vInst.stdout.trim() === 'zack-ai-lab-safeguard v3.1' &&
+    String(denySample.reason || '').includes('[安全門禁 v3.1]');
   if (verOk) passed++;
-  console.log(`${verOk ? 'PASS' : 'FAIL'} | [Version] --version CLI & [安全門禁 v3.0] banner verified`);
+  console.log(`${verOk ? 'PASS' : 'FAIL'} | [Version] --version CLI & [安全門禁 v3.1] banner verified`);
   if (!verOk) console.log('  DETAIL:', { hook: vHook.stdout.trim(), inst: vInst.stdout.trim(), reason: denySample.reason });
 
-  // 15) Performance latency benchmark (10 invocations, median < 250ms)
+  // 17) Performance latency benchmark (10 invocations, median < 250ms)
   total++;
   const latencies = [];
   const benchPayload = JSON.stringify({

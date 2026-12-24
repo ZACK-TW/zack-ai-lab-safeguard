@@ -1,4 +1,4 @@
-# zack-ai-lab-safeguard v3.0 — Security Gate
+# zack-ai-lab-safeguard v3.1 — Security Gate
 
 > [繁體中文](./README.md) | **English**
 
@@ -13,7 +13,7 @@
 | Platform | Global Config Path | Project Config Path | Protocol Compatibility |
 | :--- | :--- | :--- | :--- |
 | **Antigravity** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | `toolCall` protocol (including `view_file_outline` / `view_code_item`), strict protojson output |
-| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input` (`Bash` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`), standard `hookSpecificOutput` response |
+| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input` (`Bash` / `PowerShell` / `pwsh` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`), standard `hookSpecificOutput` response |
 | **OpenAI Codex CLI** | `~/.codex/hooks.json` | `.codex/hooks.json` | Supports `Bash` / `shell` (both string and array commands), `apply_patch`, and aligned tool names; run `/hooks` inside Codex once to trust and activate |
 | **Grok Build** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | Handles both camelCase (`toolName`/`toolInput`) and snake_case; project-level hooks require `/hooks-trust` or `--trust` |
 | **Native Git Double-Lock** | `git config --global core.hooksPath` | `.git/hooks/{pre-commit,pre-push}` | Independent last line of defence outside any AI tool; `pre-push` parses Git's stdin ref updates (including non-HEAD branches, whilst skipping branch deletions) |
@@ -61,13 +61,15 @@ zack-ai-lab-safeguard/
      - Nested subshells & PowerShell encoded commands: `bash -c "cd . ; cat .env"`, `sh -c "true | git push"`, `powershell -EncodedCommand ...`, `pwsh -ec ...`
      - Environment dumps & piped exfiltration: `env`, `echo ok | env`, `echo $(env)`, `echo y | git commit --no-verify`, `python -c "print(os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))"`, `node -e "console.log(process.env)"` (whilst allowing `process.env.NODE_ENV`, `env NODE_ENV=production npm run build`, and `ls -la .*`)
      - Inline string-concatenation reads & shell file-write scanning: `fs.readFileSync('.e'+'nv')`, `open('.env' + '.local')`, `echo "k='n8n_api_...'" > config.js`
+     - Indirect secret reads: `grep -r TOKEN .`, `findstr /s`, `rg --hidden / -u / --no-ignore`, `docker compose config` (without `--no-interpolate`), `docker inspect ... Env`, and secret `Grep` searches inside folders containing `.env` (whilst allowing `Grep { pattern: ".env" }` as a literal code search, `grep -r --exclude='.env*'`, and `glob: "*.ts"`)
      - Git file-reading commands: `git diff --no-index /dev/null .env`, `git show HEAD:.env`, `git grep KEY .env`
-3. **Git Staging, Commit, Push & Anti-Tampering Hard Gate (Agent + Native Git Double-Lock)**
+3. **Git Staging, Commit, Push, Anti-Tampering & Non-Destructive Hook Chaining (Agent + Native Git Double-Lock)**
    - Handles non-ASCII paths cleanly (`core.quotepath=false`) and intercepts `git add .env*`, blanket `git add .`, `git commit` (including `-a` and direct positional files such as `git commit secret.js -m "..."`), and `git push`.
    - Native `pre-push` parses Git's stdin `<local_ref> <local_oid> <remote_ref> <remote_oid>` lines, catching secrets on non-HEAD branches and inspecting all unpushed commits (`HEAD --not --remotes`) on first push.
+   - **Backup & chaining**: `--project --git-hook` backs up any pre-existing `pre-commit` / `pre-push` hook to `.pre-safeguard` (automatically restored on `--uninstall`); the global `core.hooksPath` shim also chains each repository's own local `.git/hooks/*` hook once the safeguard check passes.
    - Blocks `--no-verify` / `-n`, `command git ...` wrappers, `git -c core.hooksPath=/dev/null`, and `git config core.hooksPath` tampering (whilst allowing read-only `git config --global --get core.hooksPath`).
 4. **Self-Protection & Redacted Local Audit Log**
-   - Prevents an agent from modifying or deleting your **installed** global safeguard files via `write_file` / `edit_file` / `apply_patch` or `rm` / `mv` / `sed` / `>` (without getting in the way of editing the source repository or running `install.mjs`).
+   - Prevents an agent from modifying or deleting your **installed** global configs (including `~/.claude/settings.json` and `~/.claude/settings.local.json`), project-level `.claude/`, `.agents/`, `.codex/`, `.grok/`, and `.git/hooks/` safeguard files, or `.gitconfig` `hooksPath` via `write_file` / `edit_file` / `apply_patch` or `rm` / `mv` / `sed` / `>` (without getting in the way of editing the source repository or running `install.mjs`).
    - Every blocked action is logged as a redacted one-line JSONL entry (no raw secrets ever written) in `~/.zack-ai-lab-safeguard/audit.jsonl`, with automatic rotation at 1 MB (set `SAFEGUARD_AUDIT=0` to disable).
 5. **Fail-Closed Behaviour — and Being Straight About Its Limits**
    - Empty stdin, malformed JSON, unrecognised payload shapes, unexpected runtime exceptions, or failed Git queries all return an explicit `deny`.

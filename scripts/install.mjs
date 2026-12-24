@@ -28,12 +28,12 @@ const TEMPLATE_GIT_PRE_PUSH = path.join(ROOT_DIR, 'templates', 'git-pre-push');
 const VERIFY_SCRIPT = path.join(ROOT_DIR, 'tests', 'verify-safeguard.mjs');
 
 const ALL_PLATFORMS = ['antigravity', 'claude', 'codex', 'grok'];
-const SAFEGUARD_VERSION = 'v3.0';
+const SAFEGUARD_VERSION = 'v3.1';
 const CODEX_MATCHER =
-  '^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|patch|read_file|view_file|write_file|edit_file|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|grep_search|find_by_name)$';
-const CLAUDE_MATCHER = 'Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob';
+  '^(Bash|PowerShell|pwsh|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|patch|read_file|view_file|write_file|edit_file|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|grep_search|find_by_name)$';
+const CLAUDE_MATCHER = 'Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob';
 const GROK_MATCHER =
-  'Bash|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch';
+  'Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch';
 
 function toPosix(p) {
   return p.replace(/\\/g, '/');
@@ -111,11 +111,26 @@ function copyScript(dstScriptPath) {
   chmodExecutable(dstScriptPath);
 }
 
-function writeGitHookShim(hookPath, templatePath, scriptPath) {
+function writeGitHookShim(hookPath, templatePath, scriptPath, scope = 'project') {
   const template = fs.readFileSync(templatePath, 'utf8');
-  const content = template.replace('__SAFEGUARD_SCRIPT_PATH__', toPosix(scriptPath)).replace(/\r\n/g, '\n');
+  const content = template
+    .replace('__SAFEGUARD_SCRIPT_PATH__', toPosix(scriptPath))
+    .replace('__SAFEGUARD_HOOK_SCOPE__', scope)
+    .replace(/\r\n/g, '\n');
   fs.writeFileSync(hookPath, content, 'utf8');
   chmodExecutable(hookPath);
+}
+
+function backupExistingProjectHook(hookPath) {
+  if (!fs.existsSync(hookPath)) return;
+  const content = fs.readFileSync(hookPath, 'utf8');
+  if (content.includes('zack-ai-lab-safeguard')) return;
+  const backupPath = `${hookPath}.pre-safeguard`;
+  if (!fs.existsSync(backupPath)) {
+    fs.copyFileSync(hookPath, backupPath);
+    chmodExecutable(backupPath);
+    console.log(`[BACKUP] 已備份既有 ${path.basename(hookPath)} 至 ${path.basename(backupPath)}（門禁通過後會自動串接執行）`);
+  }
 }
 
 function getGlobalGitHooksPath() {
@@ -192,8 +207,8 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
       const preCommitPath = path.join(gitHooksDir, 'pre-commit');
       const prePushPath = path.join(gitHooksDir, 'pre-push');
       copyScript(gitScript);
-      writeGitHookShim(preCommitPath, TEMPLATE_GIT_PRE_COMMIT, gitScript);
-      writeGitHookShim(prePushPath, TEMPLATE_GIT_PRE_PUSH, gitScript);
+      writeGitHookShim(preCommitPath, TEMPLATE_GIT_PRE_COMMIT, gitScript, 'global');
+      writeGitHookShim(prePushPath, TEMPLATE_GIT_PRE_PUSH, gitScript, 'global');
       if (!homeDirOverride) {
         execFileSync('git', ['config', '--global', 'core.hooksPath', toPosix(gitHooksDir)], {
           stdio: 'ignore',
@@ -285,8 +300,10 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
       const preCommitPath = path.join(gitHooksDir, 'pre-commit');
       const prePushPath = path.join(gitHooksDir, 'pre-push');
       copyScript(gitScript);
-      writeGitHookShim(preCommitPath, TEMPLATE_GIT_PRE_COMMIT, gitScript);
-      writeGitHookShim(prePushPath, TEMPLATE_GIT_PRE_PUSH, gitScript);
+      backupExistingProjectHook(preCommitPath);
+      backupExistingProjectHook(prePushPath);
+      writeGitHookShim(preCommitPath, TEMPLATE_GIT_PRE_COMMIT, gitScript, 'project');
+      writeGitHookShim(prePushPath, TEMPLATE_GIT_PRE_PUSH, gitScript, 'project');
       console.log(`[OK] 原生 Git pre-commit 已安裝：${preCommitPath}`);
       console.log(`[OK] 原生 Git pre-push 已安裝：${prePushPath}`);
     }
@@ -388,6 +405,14 @@ function uninstallProject(targetRepo, platforms, removeGitHook) {
         const content = isScript ? '' : fs.readFileSync(full, 'utf8');
         if (isScript || content.includes('zack-ai-lab-safeguard')) {
           fs.rmSync(full, { force: true });
+        }
+      }
+      if (!f.endsWith('.mjs')) {
+        const backupPath = `${full}.pre-safeguard`;
+        if (fs.existsSync(backupPath) && !fs.existsSync(full)) {
+          fs.renameSync(backupPath, full);
+          chmodExecutable(full);
+          console.log(`[RESTORE] 已還原原本的 ${f}`);
         }
       }
     }
