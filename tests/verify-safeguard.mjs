@@ -51,18 +51,21 @@ if (!hooksConfig['zack-ai-lab-safeguard']) {
 const isWin = process.platform === 'win32';
 const hookCommand = hooksConfig['zack-ai-lab-safeguard'].PreToolUse[0].hooks[0].command;
 
-function runShellCommand(cmd, cwd, rawInput) {
+function runShellCommand(cmd, cwd, rawInput, extraEnv = {}) {
+  const env = { ...process.env, SAFEGUARD_NO_AUDIT: '1', ...extraEnv };
   const res = isWin
     ? spawnSync('cmd', ['/c', cmd], {
         cwd,
         input: rawInput,
         encoding: 'utf8',
         windowsVerbatimArguments: true,
+        env,
       })
     : spawnSync('sh', ['-c', cmd], {
         cwd,
         input: rawInput,
         encoding: 'utf8',
+        env,
       });
 
   if (res.status !== 0) {
@@ -126,6 +129,17 @@ const fakeNotionToken = ['ntn_', '1234567890AbCdEfGhIjKlMn', 'OpQrStUvWxYz012345
 const fakeSendGridKey = ['SG.', 'AbCdEfGhIjKlMnOpQrStUv', '.', '0123456789AbCdEfGhIjKlMnOpQrStUv'].join('');
 const fakeNpmToken = ['npm_', '1234567890abcdefghij', 'klmnopqrstuvwxyz0123'].slice(0, 3).join('').slice(0, 40);
 const fakeSupabaseToken = ['sbp_', '0123456789abcdef', '0123456789abcdef', '01234567'].join('');
+const fakeXaiKey = ['xai-', 'AbCdEfGhIjKlMnOpQrStUvWx', 'Yz0123456789AbCdEfGhIjKl', 'MnOp'].join('');
+const fakeGoogleOAuth = ['ya29.', 'a0AfH6SMBxYzAbCdEfGhIjKl', 'MnOpQrStUvWxYz0123456789'].join('');
+const fakeGitLabPat = ['glpat-', 'AbCdEfGhIjKlMnOpQrSt'].join('');
+const fakeDiscordToken = ['MTIzNDU2Nzg5MDEyMzQ1Njc4', 'AbCdEf', 'GhIjKlMnOpQrStUvWxYz01234567'].join('.');
+const fakeLinearKey = ['lin_api_', 'AbCdEfGhIjKlMnOpQrStUvWx', 'Yz0123456789AbCd'].join('');
+const fakeDigitalOcean = ['dop_v1_', '0123456789abcdef'.repeat(4)].join('');
+const fakeDatabricks = ['dapi', '0123456789abcdef'.repeat(2)].join('');
+const fakePostHog = ['phx_', 'AbCdEfGhIjKlMnOpQrStUvWx', 'Yz0123456789AbCd'].join('');
+const lowEntropyDummy = 'a'.repeat(16) + '1111';
+const fakeEncodedPsGetEnv = Buffer.from('Get-Content ' + String.fromCharCode(46, 101, 110, 118), 'utf16le').toString('base64');
+const fakeEncodedPwshCatEnv = Buffer.from('cat ' + String.fromCharCode(46, 101, 110, 118), 'utf16le').toString('base64');
 const fakeDataUriPng = 'data:image/png;base64,' + 'iVBORw0KGgoAAAANSUhEUg+/'.repeat(10) + '==';
 
 const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-ai-lab-safeguard-test-'));
@@ -516,6 +530,78 @@ try {
       },
     },
     {
+      name: '[Secrets] xAI Grok API Key (xai-...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'grok.js', Content: `const k = "${fakeXaiKey}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Google OAuth Token (ya29....) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'oauth.js', Content: `const t = "${fakeGoogleOAuth}";` } },
+      },
+    },
+    {
+      name: '[Secrets] GitLab PAT (glpat-...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'gl.js', Content: `const t = "${fakeGitLabPat}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Discord Bot Token -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'bot.js', Content: `const d = "${fakeDiscordToken}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Linear API Key (lin_api_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'lin.js', Content: `const k = "${fakeLinearKey}";` } },
+      },
+    },
+    {
+      name: '[Secrets] DigitalOcean Token (dop_v1_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'do.js', Content: `const k = "${fakeDigitalOcean}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Databricks Token (dapi...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'dbx.js', Content: `const k = "${fakeDatabricks}";` } },
+      },
+    },
+    {
+      name: '[Secrets] PostHog API Key (phx_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'ph.js', Content: `const k = "${fakePostHog}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Low-entropy repetitive dummy secret -> allow (Shannon entropy filter)',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'test.js', Content: `const SECRET_KEY = "${lowEntropyDummy}";` } },
+      },
+    },
+    {
       name: '[Secrets] self-scan of zack-ai-lab-safeguard.mjs (no filename bypass) -> allow',
       protocol: 'antigravity',
       expect: 'allow',
@@ -767,6 +853,169 @@ try {
           args: { CommandLine: `echo "export const site = 'lab.zandclass.org';" > config.js` },
         },
         cwd: tmpRepo,
+      },
+    },
+    // --- Round-3 (95+ Goal): Pipe, Command Subst, EncodedCommand, Dotfile Glob, Multi-Brace, os.getenv, git read, Self-Protection ---
+    {
+      name: '[Round3] echo ok | env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'echo ok | env' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Round3] echo $(env) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'echo $(env)' } }, cwd: tmpRepo },
+    },
+    {
+      name: "[Round3] echo '$(env)' (single-quoted literal) -> allow",
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: "echo '$(env)'" } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Round3] echo y | git commit --no-verify -m x -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'echo y | git commit --no-verify -m x' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] echo $(git commit --no-verify -m x) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'echo $(git commit --no-verify -m x)' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] sh -c "true | git push --no-verify" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'sh -c "true | git push --no-verify"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] cat .* (dotfile glob) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cat .*' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Round3] ls -la .* (non-reading listing) -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: { toolCall: { name: 'run_command', args: { CommandLine: 'ls -la .*' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[Round3] multi-group brace cat {.,src}/{.env,a.js} -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'cat {.,src}/{.env,a.js}' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] python os.getenv(LINE_CHANNEL_ACCESS_TOKEN) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `python -c "import os; print(os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))"` },
+        },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] powershell -EncodedCommand (Get-Content .env) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: `powershell -EncodedCommand ${fakeEncodedPsGetEnv}` } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] pwsh -ec (cat .env) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: `pwsh -ec ${fakeEncodedPwshCatEnv}` } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] git diff --no-index /dev/null .env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'git diff --no-index /dev/null .env' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round3] git show HEAD:.env -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'git show HEAD:.env' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[SelfProtect] write_file installed ~/.gemini/config/hooks.json -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: { Path: path.join(os.homedir(), '.gemini', 'config', 'hooks.json'), Content: '{}' },
+        },
+      },
+    },
+    {
+      name: '[SelfProtect] write_file installed ~/.claude/hooks/zack-ai-lab-safeguard.mjs -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: {
+            Path: path.join(os.homedir(), '.claude', 'hooks', 'zack-ai-lab-safeguard.mjs'),
+            Content: '// tamper',
+          },
+        },
+      },
+    },
+    {
+      name: '[SelfProtect] rm ~/.zack-ai-lab-safeguard/git-hooks/pre-commit -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'rm ~/.zack-ai-lab-safeguard/git-hooks/pre-commit' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[SelfProtect] write_file repo source hooks/zack-ai-lab-safeguard.mjs -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: {
+          name: 'write_file',
+          args: {
+            Path: path.join(defaultRoot, 'hooks', 'zack-ai-lab-safeguard.mjs'),
+            Content: '// safe dev edit',
+          },
+        },
       },
     },
 
@@ -1141,6 +1390,129 @@ try {
   } finally {
     fs.rmSync(multiRepo, { recursive: true, force: true });
   }
+
+  // 10) Spec-compliant pre-push stdin: non-HEAD branch with xAI Grok secret -> exit 1; deletion -> exit 0
+  total++;
+  const pushStdinRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-pushstdin-'));
+  try {
+    execFileSync('git', ['init', '-b', 'main'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: pushStdinRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: pushStdinRepo });
+    fs.writeFileSync(path.join(pushStdinRepo, 'README.md'), 'clean main\n');
+    execFileSync('git', ['add', 'README.md'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--no-verify', '-m', 'main-clean'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    const mainOid = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: pushStdinRepo, encoding: 'utf8' }).trim();
+
+    execFileSync('git', ['checkout', '-b', 'leak-branch'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(pushStdinRepo, 'grok.js'), `export const k = "${fakeXaiKey}";\n`);
+    execFileSync('git', ['add', 'grok.js'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--no-verify', '-m', 'leak-on-branch'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    const leakOid = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: pushStdinRepo, encoding: 'utf8' }).trim();
+
+    execFileSync('git', ['checkout', 'main'], { cwd: pushStdinRepo, stdio: 'ignore' });
+    const zeroOid = '0'.repeat(40);
+    const envNoAudit = { ...process.env, SAFEGUARD_NO_AUDIT: '1' };
+
+    const pushLeak = spawnSync('node', [hookScriptPath, '--git-pre-push'], {
+      cwd: pushStdinRepo,
+      input: `refs/heads/leak-branch ${leakOid} refs/heads/leak-branch ${zeroOid}\n`,
+      encoding: 'utf8',
+      env: envNoAudit,
+    });
+    const pushDelete = spawnSync('node', [hookScriptPath, '--git-pre-push'], {
+      cwd: pushStdinRepo,
+      input: `refs/heads/old ${zeroOid} refs/heads/old ${mainOid}\n`,
+      encoding: 'utf8',
+      env: envNoAudit,
+    });
+    const okStdin = pushLeak.status === 1 && pushDelete.status === 0;
+    if (okStdin) passed++;
+    console.log(`${okStdin ? 'PASS' : 'FAIL'} | [Git Native] pre-push stdin blocks non-HEAD leak branch (exit 1) & allows deletion (exit 0) | got=${pushLeak.status}/${pushDelete.status}`);
+  } finally {
+    fs.rmSync(pushStdinRepo, { recursive: true, force: true });
+  }
+
+  // 11) Symlink-to-.env realpath protection (runs where OS allows symlinks)
+  const symDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-sym-'));
+  try {
+    const realEnv = path.join(symDir, '.env');
+    const aliasPath = path.join(symDir, 'harmless.txt');
+    fs.writeFileSync(realEnv, 'TOKEN=123\n');
+    let created = false;
+    try {
+      fs.symlinkSync(realEnv, aliasPath);
+      created = true;
+    } catch {
+      created = false;
+    }
+    if (created) {
+      total++;
+      const outSym = runHook({ toolCall: { name: 'read_file', args: { Path: aliasPath } }, cwd: symDir });
+      const okSym = outSym.decision === 'deny';
+      if (okSym) passed++;
+      console.log(`${okSym ? 'PASS' : 'FAIL'} | [Symlink] read_file harmless.txt -> .env blocked via realpath | got=${outSym.decision}`);
+    } else {
+      console.log('SKIP | [Symlink] OS denied symlink creation (Windows Developer Mode/Admin required)');
+    }
+  } finally {
+    fs.rmSync(symDir, { recursive: true, force: true });
+  }
+
+  // 12) Standalone --scan CLI mode (clean -> exit 0, leak -> exit 1)
+  total++;
+  const scanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-scan-'));
+  try {
+    fs.writeFileSync(path.join(scanDir, 'clean.js'), 'export const site = "lab.zandclass.org";\n');
+    const sClean = spawnSync('node', [hookScriptPath, '--scan', scanDir, '--json'], { encoding: 'utf8' });
+    fs.writeFileSync(path.join(scanDir, 'leak.js'), `export const k = "${fakeXaiKey}";\n`);
+    const sLeak = spawnSync('node', [hookScriptPath, '--scan', scanDir, '--json'], { encoding: 'utf8' });
+    const scanOk = sClean.status === 0 && sLeak.status === 1;
+    if (scanOk) passed++;
+    console.log(`${scanOk ? 'PASS' : 'FAIL'} | [CLI --scan] clean exits 0, secret leak exits 1 | got=${sClean.status}/${sLeak.status}`);
+  } finally {
+    fs.rmSync(scanDir, { recursive: true, force: true });
+  }
+
+  // 13) Audit log write & --audit CLI read (isolated temp home)
+  total++;
+  const auditHome = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-audit-'));
+  try {
+    runShellCommand(hookCommand, configDir, JSON.stringify({
+      toolCall: { name: 'read_file', args: { Path: '/x/.env' } },
+    }), { SAFEGUARD_NO_AUDIT: '0', SAFEGUARD_HOME_DIR: auditHome });
+    const auditRes = spawnSync(
+      process.execPath,
+      [installerScriptPath, '--audit', '5', '--home-dir', auditHome],
+      { encoding: 'utf8' }
+    );
+    const auditOk = auditRes.status === 0 && auditRes.stdout.includes('read_file') && auditRes.stdout.includes('antigravity');
+    if (auditOk) passed++;
+    console.log(`${auditOk ? 'PASS' : 'FAIL'} | [Audit] blocked event written to audit.jsonl & readable via --audit`);
+    if (!auditOk) console.log('  DETAIL:', auditRes.stdout, auditRes.stderr);
+  } finally {
+    fs.rmSync(auditHome, { recursive: true, force: true });
+  }
+
+  // 14) Performance latency benchmark (10 invocations, median < 250ms)
+  total++;
+  const latencies = [];
+  const benchPayload = JSON.stringify({
+    toolCall: { name: 'read_file', args: { Path: 'C:\\proj\\README.md' } },
+  });
+  for (let i = 0; i < 10; i++) {
+    const t0 = performance.now();
+    spawnSync(process.execPath, [hookScriptPath], {
+      input: benchPayload,
+      encoding: 'utf8',
+      env: { ...process.env, SAFEGUARD_NO_AUDIT: '1' },
+    });
+    latencies.push(performance.now() - t0);
+  }
+  latencies.sort((a, b) => a - b);
+  const medianMs = Math.round((latencies[4] + latencies[5]) / 2);
+  const perfOk = medianMs < 250;
+  if (perfOk) passed++;
+  console.log(`${perfOk ? 'PASS' : 'FAIL'} | [Perf] median hook latency < 250ms | median=${medianMs}ms`);
 
   console.log(`\nConfig Dir: ${configDir}`);
   console.log(`Summary: ${passed}/${total} passed`);

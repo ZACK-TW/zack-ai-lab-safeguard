@@ -6,6 +6,7 @@
  *   node scripts/install.mjs --global [--platforms=antigravity,claude,codex,grok] [--git-hook]
  *   node scripts/install.mjs --project /path/to/repo [--platforms=...] [--gitignore] [--git-hook]
  *   node scripts/install.mjs --status [--home-dir <dir>]
+ *   node scripts/install.mjs --audit [N] [--home-dir <dir>]
  *   node scripts/install.mjs --global --uninstall [--platforms=...] [--git-hook] [--home-dir <dir>]
  *   node scripts/install.mjs --project /path/to/repo --uninstall [--platforms=...] [--git-hook]
  */
@@ -465,9 +466,35 @@ function printStatus(homeDirOverride) {
   );
 }
 
+function printAudit(homeDirOverride, limit = 20) {
+  const home = homeDirOverride ? path.resolve(homeDirOverride) : os.homedir();
+  const auditFile = path.join(home, '.zack-ai-lab-safeguard', 'audit.jsonl');
+  console.log(`zack-ai-lab-safeguard 攔截稽核紀錄（${auditFile}）\n`);
+  if (!fs.existsSync(auditFile)) {
+    console.log('[INFO] 尚無攔截紀錄。');
+    return;
+  }
+  const lines = fs
+    .readFileSync(auditFile, 'utf8')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const slice = lines.slice(-Math.max(1, limit));
+  console.log(`總紀錄數：${lines.length}（顯示最近 ${slice.length} 筆）\n`);
+  for (const line of slice) {
+    try {
+      const e = JSON.parse(line);
+      console.log(`${e.ts} | ${String(e.protocol).padEnd(11)} | ${String(e.tool).padEnd(14)} | ${e.reason}`);
+    } catch {
+      console.log(line);
+    }
+  }
+}
+
 function parseArgs(argv) {
   const opts = {
     mode: null,
+    auditLimit: 20,
     uninstall: false,
     project: null,
     platforms: [...ALL_PLATFORMS],
@@ -481,6 +508,11 @@ function parseArgs(argv) {
     const a = argv[i];
     if (a === '--status') {
       opts.mode = 'status';
+    } else if (a === '--audit') {
+      opts.mode = 'audit';
+      if (argv[i + 1] && /^\d+$/.test(argv[i + 1])) {
+        opts.auditLimit = Number(argv[++i]);
+      }
     } else if (a === '--uninstall') {
       opts.uninstall = true;
     } else if (a === '--global') {
@@ -535,6 +567,7 @@ function main() {
         '  node scripts/install.mjs --global [--platforms=antigravity,claude,codex,grok] [--git-hook]',
         '  node scripts/install.mjs --project <repoPath> [--platforms=...] [--gitignore] [--git-hook]',
         '  node scripts/install.mjs --status [--home-dir <dir>]',
+        '  node scripts/install.mjs --audit [N] [--home-dir <dir>]',
         '  node scripts/install.mjs --global --uninstall [--platforms=...] [--git-hook]',
         '  node scripts/install.mjs --project <repoPath> --uninstall [--platforms=...] [--git-hook]',
       ].join('\n')
@@ -544,6 +577,10 @@ function main() {
 
   if (opts.mode === 'status') {
     printStatus(opts.homeDir);
+    return;
+  }
+  if (opts.mode === 'audit') {
+    printAudit(opts.homeDir, opts.auditLimit);
     return;
   }
 

@@ -1,0 +1,21 @@
+{
+  "name": "zack-ai-lab-safeguard",
+  "version": "1.0.0",
+  "description": "Zero-dependency security gate for Antigravity, Claude Code, Codex CLI, Grok Build, and native Git (pre-commit + pre-push).",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ZACK-TW/zack-ai-lab-safeguard.git"
+  },
+  "scripts": {
+    "test": "node tests/verify-safeguard.mjs",
+    "scan": "node hooks/zack-ai-lab-safeguard.mjs --scan .",
+    "status": "node scripts/install.mjs --status",
+    "audit": "node scripts/install.mjs --audit",
+    "install:global": "node scripts/install.mjs --global --git-hook"
+  }
+}
