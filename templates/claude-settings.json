@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .claude/hooks/zack-ai-lab-safeguard.mjs --platform=claude",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

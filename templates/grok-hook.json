@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node .grok/hooks/zack-ai-lab-safeguard.mjs --platform=grok",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

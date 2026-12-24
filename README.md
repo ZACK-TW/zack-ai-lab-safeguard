@@ -1,8 +1,20 @@
 # zack-ai-lab-safeguard — 安全門禁
 
-> **`.env` 密鑰隔離 · `hooks.json` 提交前硬攔截**
+> **`.env` 密鑰隔離 · 多平台 AI Agent `PreToolUse` 與原生 Git 提交前硬攔截**
 >
-> 一套可直接安裝在 Antigravity（本機全域或單一專案）的零外部依賴安全門禁套件，透過 `PreToolUse` 生命週期鉤子在 Agent 讀寫檔案、執行終端機指令與 `git add / commit / push` 前自動硬攔截敏感密鑰與憑證外洩。
+> 一套零外部依賴的安全門禁引擎，單一核心腳本同時原生相容 **Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Grok Build** 與 **原生 Git `pre-commit`**，在讀寫檔案、執行終端機指令、套用 patch 與 `git add / commit / push` 前自動硬攔截 `.env`、私鑰、LINE Token、n8n API Key 與常見雲端憑證外洩。
+
+---
+
+## 支援平台總覽
+
+| 平台 | 全域設定位置 | 專案設定位置 | 協議相容細節 |
+| :--- | :--- | :--- | :--- |
+| **Antigravity** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | `toolCall` 協議，嚴格 protojson 輸出（`decision: "deny"`） |
+| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input`（`Bash` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`），標準 `hookSpecificOutput` 輸出 |
+| **OpenAI Codex CLI** | `~/.codex/hooks.json` | `.codex/hooks.json` | 支援 `Bash` / `shell`（字串與陣列指令）與 **`apply_patch`** 補丁掃描；安裝後於 Codex 執行 `/hooks` 信任即可啟用 |
+| **Grok Build** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | 同時相容 camelCase（`toolName`/`toolInput`）與 snake_case，專案內需 `/hooks-trust` 或 `--trust` |
+| **原生 Git** | `git config --global core.hooksPath` | `.git/hooks/pre-commit` | 獨立於 AI 工具之外的最後硬防線，直接以 `--git-pre-commit` 模式運作（exit 1 強制中止 commit） |
 
 ---
 
@@ -10,123 +22,85 @@
 
 ```text
 zack-ai-lab-safeguard/
-├── README.md                          # 建立方式、架構說明與日常操作手冊
-├── hooks.json                         # Antigravity PreToolUse Hook 註冊設定
+├── README.md                          # 多平台安裝與安全架構說明
+├── hooks.json                         # Antigravity PreToolUse 設定
 ├── hooks/
-│   └── zack-ai-lab-safeguard.mjs      # 安全門禁核心腳本（純 Node.js，零外部套件）
+│   └── zack-ai-lab-safeguard.mjs      # 跨四平台 + 原生 Git 單一核心門禁引擎（零外部依賴）
 ├── templates/
+│   ├── claude-settings.json           # Claude Code 設定範本
+│   ├── codex-hooks.json               # OpenAI Codex CLI 設定範本
+│   ├── grok-hook.json                 # Grok Build 設定範本
+│   ├── git-pre-commit                 # 原生 Git pre-commit 腳本範本
 │   ├── .gitignore                     # 標準 .env 與私鑰隔離規則範本
-│   └── .env.example                   # 安全環境變數範本（可提交 Git）
+│   └── .env.example                   # 安全環境變數範本（含 LINE / n8n / AI Keys）
 ├── scripts/
-│   ├── install-global.ps1             # 一鍵安裝到本機全域 (~/.gemini/config/)
-│   └── install-project.ps1            # 一鍵安裝到指定專案 (.agents/) 供團隊共享
+│   ├── install-global.ps1             # 一鍵全域安裝（支援四平台 + 原生 Git）
+│   └── install-project.ps1            # 一鍵單一專案安裝（團隊版控共享）
 └── tests/
-    └── verify-safeguard.mjs           # 17 項自動化安全驗證測試
+    └── verify-safeguard.mjs           # 全方位自動化驗證測試（涵蓋四平台、LINE/n8n、glob 繞過與 Fail-Closed）
 ```
 
 ---
 
-## 三層防禦架構
+## 四層防禦與安全邊界
 
 1. **`.gitignore` 靜態隔離（專案層）**
-   - 永遠忽略 `.env`、`.env.*`、`*.env`、私鑰（`*.pem`、`*.key`、`id_rsa`、`id_ed25519`）與雲端憑證（`*firebase-adminsdk*.json`、`serviceAccount*.json`、`credentials.json`）。
-   - 白名單放行 `.env.example`、`.env.sample`、`.env.template`、`.env.dist`，確保團隊協作與文件不受影響。
-2. **`.env` 與敏感檔案隔離（Agent 工具層 `PreToolUse`）**
-   - 攔截 `read_file` / `view_file` / `write_file` / `edit_file` 等檔案工具對真實 `.env` 與私鑰的讀寫。
-   - 攔截 `run_command` 透過 `Get-Content` / `cat` / `grep` / `curl` / `node` / `python` 讀取 `.env`，或透過 `Get-ChildItem Env:` / `printenv` 傾印環境變數。
-   - 寫入程式碼檔案時即時掃描硬編碼密鑰，攔截並僅回傳遮蔽預覽（例如 `AIza...4567`），不回顯完整密鑰。
-3. **Git 提交前／推送前硬攔截（VCS 層 `PreToolUse`）**
-   - `git add`：攔截直接暫存 `.env`／私鑰，並在 `git add .` / `-A` 前預先掃描工作區未忽略敏感檔與未暫存變更內容。
-   - `git commit`：掃描 staged diff（含 `commit -a`）是否夾帶敏感檔或密鑰，並封鎖 `--no-verify` / `-n` 繞過。
-   - `git push`：掃描尚未推送的 commits，確保沒有歷史提交把密鑰送出遠端。
+   - 永遠忽略 `.env`、`.env.*`、`*.env`、私鑰（`*.pem`、`*.key`、`id_rsa`、`id_ed25519`）與雲端憑證；白名單放行 `.env.example` / `.env.sample` / `.env.template` / `.env.dist`。
+2. **`.env` 與萬用字元隔離（Agent 工具層 `PreToolUse`）**
+   - 攔截檔案讀取／寫入／搜尋工具（`Read`、`Write`、`Edit`、`MultiEdit`、`Grep`、`Glob`、`apply_patch`、`read_file`、`write_file`、`edit_file`、`grep_search`）。
+   - 攔截終端機與繞過手法：`cat .env`、`cat .env*`、`cat .en?`、`cat *.env`、`cat [.]env`、`cat<.env`、`Get-Content .env*`、`Get-ChildItem Env:`、`printenv`、管線讀取與腳本 inline 讀檔（不誤擋 `Test-Path .env` 與 `git check-ignore .env`）。
+3. **Git 暫存／提交／推送硬攔截（Agent + 原生 Git 雙重守門）**
+   - 攔截 `git add .env*`、全域 `git add .` 帶入未忽略敏感檔或未暫存密鑰、`git commit` / `git commit -a`、`git push` 待推送歷史提交，並封鎖 `--no-verify` / `-n`。
+4. **腳本內 Fail-Closed（出錯即拒絕）**
+   - 收到空輸入、無法解析的 JSON、未知請求結構、未預期例外或 Git 查詢失敗時，腳本一律回傳明確 `deny`（不預設放行）。
+   - **誠實的安全邊界說明**：若宿主工具本身的外部設定檔損毀或 `node` 遺失導致 hook 根本沒啟動，多數 AI CLI 的使用者層 hook 仍採 fail-open；因此建議同時啟用**原生 Git `pre-commit`（`-AddGitHook` / `-AddGitGlobalHook`）**與 `.gitignore` 作為底層保險箱。
 
 ---
 
-## 環境需求
+## 快速安裝（Windows PowerShell）
 
-- **Node.js 18+**（`node` 位於系統 `PATH`）
-- **Git**（用於掃描暫存區與未推送提交）
-- Windows PowerShell 5.1+（或於 macOS / Linux 手動複製 `hooks.json` 與 `hooks/zack-ai-lab-safeguard.mjs`）
-
----
-
-## 建立與安裝方式
-
-### 方式 A：本機全域安裝（推薦 — 這台電腦所有專案都生效）
-
-在 PowerShell 執行：
+### 方式 A：本機全域安裝（一次裝好四平台）
 
 ```powershell
+# 一次安裝 Antigravity + Claude Code + Codex CLI + Grok Build
 powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1
+
+# 若要連同全域原生 Git pre-commit 一起啟用
+powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1 -AddGitGlobalHook
+
+# 或只安裝指定平台
+powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1 -Platforms antigravity,claude
 ```
 
-腳本會自動完成：
-1. 複製 `hooks/zack-ai-lab-safeguard.mjs` 至 `%USERPROFILE%\.gemini\config\hooks\`。
-2. 安全合併 `"zack-ai-lab-safeguard"` 區塊進 `%USERPROFILE%\.gemini\config\hooks.json`（保留你原有的其他 Hook）。
-3. 自動執行 17 項驗證測試。
+> 安裝腳本採**安全合併（Idempotent Merge）**，不會覆蓋您既有的其他 Hook 或 Claude 設定。
 
-> **macOS / Linux 手動全域安裝**：將 `hooks/zack-ai-lab-safeguard.mjs` 複製到 `~/.gemini/config/hooks/`，並將 `hooks.json` 的 `"zack-ai-lab-safeguard"` 區塊合併到 `~/.gemini/config/hooks.json`。
-
----
-
-### 方式 B：單一專案安裝（適合提交到 Git 讓整個團隊共享）
-
-在 PowerShell 指定目標專案目錄：
+### 方式 B：單一專案安裝（適合團隊版控共享）
 
 ```powershell
-# 只安裝 .agents/hooks.json 與門禁腳本
-powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 -TargetRepo "C:\path\to\your-project"
-
-# 同時自動補上／附加 .env 安全隔離 .gitignore 規則
-powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 -TargetRepo "C:\path\to\your-project" -AddGitignore
+powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 `
+  -TargetRepo "C:\path\to\your-project" `
+  -AddGitignore `
+  -AddGitHook
 ```
-
-安裝後會在目標專案產生：
-- `<project>/.agents/hooks.json`
-- `<project>/.agents/hooks/zack-ai-lab-safeguard.mjs`
-
----
-
-## 執行驗證測試
-
-驗證本資料夾內的門禁套件：
-
-```powershell
-node .\tests\verify-safeguard.mjs
-```
-
-驗證本機全域已安裝版本：
-
-```powershell
-node .\tests\verify-safeguard.mjs --config-dir "$env:USERPROFILE\.gemini\config"
-```
-
-預期輸出：`Summary: 17/17 passed`。
 
 ---
 
 ## 偵測的密鑰規則清單
 
-| 類別 | 範例前綴 / 特徵 |
+| 類別 | 偵測特徵 |
 | :--- | :--- |
-| 私鑰區塊 | `-----BEGIN (RSA/EC/OPENSSH/PGP) PRIVATE KEY-----` |
-| OpenAI API Key | `sk-...`、`sk-proj-...`、`sk-svcacct-...` |
-| Anthropic API Key | `sk-ant-...` |
-| Google / Gemini / Firebase Key | `AIza...`（39 字元） |
-| GitHub Token | `ghp_`、`gho_`、`ghu_`、`ghs_`、`ghr_`、`github_pat_` |
-| AWS Access Key ID | `AKIA...`、`ASIA...` |
-| Slack Token | `xoxb-`、`xoxp-`、`xoxa-`、`xoxr-`、`xoxs-` |
-| Stripe Live Key | `sk_live_...`、`rk_live_...` |
-| HuggingFace Token | `hf_...` |
-| Telegram Bot Token | `<digits>:AA...` |
-| 含密碼資料庫 URI | `postgres://user:pass@host`、`mongodb+srv://...`、`redis://...` |
-| 常見硬編碼指派 | `OPENAI_API_KEY=...`、`FIREBASE_TOKEN=...`、`SECRET_KEY=...` 等（自動過濾 `your_...`、`placeholder`、`process.env`） |
+| **LINE** | Long-Lived Channel Access Token（~172 字元 Base64，自動排除 `data:image;base64`）、LINE JWT Token、`LINE_CHANNEL_ACCESS_TOKEN`、`LINE_CHANNEL_SECRET`（32 碼 hex）、`LINE_NOTIFY_TOKEN`、`LINE_TOKEN` |
+| **n8n** | `n8n_api_...` 前綴、**自動解碼 JWT Payload 辨識 `iss:"n8n"` / `aud:"public-api"`**、`X-N8N-API-KEY`、`N8N_API_KEY`、`N8N_ENCRYPTION_KEY`、`N8N_WEBHOOK_SECRET` |
+| **AI 模型** | OpenAI（`sk-...` / `sk-proj-...`）、Anthropic（`sk-ant-...`）、Google / Gemini / Firebase（`AIza...`）、HuggingFace（`hf_...`） |
+| **雲端與開發** | GitHub PAT（`ghp_` / `github_pat_`）、AWS Access Key（`AKIA` / `ASIA`）、Supabase Service Role JWT、Stripe Live Key（`sk_live_` / `rk_live_`）、Slack（`xox...`）、Telegram Bot Token |
+| **私鑰與資料庫** | `-----BEGIN ... PRIVATE KEY-----`、含密碼連線 URI（`postgres://`、`mysql://`、`mongodb+srv://`、`redis://`）、其他硬編碼 JWT 與高熵密鑰變數指派（自動過濾 `your_...`、`placeholder`、`process.env` 與 jwt.io 範例） |
 
 ---
 
-## 日常管理與自訂
+## 執行自動化驗證測試
 
-- **生效時機**：安裝或修改 `hooks.json` 後，新開啟的 Antigravity 對話會自動載入。
-- **暫時停用**：打開 `hooks.json`，將 `"enabled": true` 改為 `"enabled": false` 即可一鍵暫停，不需刪除設定。
-- **新增自訂規則**：直接編輯 `hooks/zack-ai-lab-safeguard.mjs` 中的 `SECRET_PATTERNS` 陣列或 `SAFE_ENV_SUFFIXES` 白名單，改完後執行 `node tests/verify-safeguard.mjs` 驗證即可。
-- **注意**：使用者與專案層級的 `hooks.json` 在腳本異常崩潰時會採 fail-open 設計，因此務必保留 `.gitignore` 作為底層保險，並定期以驗證腳本確認門禁正常運作。
+```powershell
+node .\tests\verify-safeguard.mjs
+```
+
+測試涵蓋：Antigravity、Claude Code、Codex CLI（含陣列指令與 `apply_patch`）、Grok Build（camelCase）、LINE Token、n8n JWT & API Key、`cat .env*` / `cat .en?` / `cat<.env` 繞過攔截、Fail-Closed 異常輸入拒絕，以及原生 Git `--git-pre-commit` 硬攔截。
