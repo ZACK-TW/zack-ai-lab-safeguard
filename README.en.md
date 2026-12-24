@@ -2,9 +2,11 @@
 
 > [繁體中文](./README.md) | **English** | [Release notes](./CHANGELOG.md)
 
-One dependency-free Node.js script checks AI tool requests, Git commits and outgoing changes. It also scans directories on demand. Use Node.js 18 or later and a Git version that supports `--diff-merges=first-parent`. Run `npm test` and `npm run scan` from the repository. No dependency installation is required.
+> **`.env` secret isolation · Belt-and-braces `PreToolUse` and native Git (`pre-commit` + `pre-push`) blocking across four AI platforms**
 
-**Upgrading an existing installation** starts with `node scripts/install.mjs --status`. Updating the checkout leaves installed copies unchanged. Repeat the installation for the original scope and review hook trust in each host.
+One dependency-free Node.js script guards AI tool calls, Git commits and outgoing pushes, and doubles as an on-demand directory scanner. Requires Node.js 18 or later and a Git build supporting `--diff-merges=first-parent`. Run `npm test` and `npm run scan` straight from the repository — no package installation needed.
+
+**Upgrading an existing setup?** Start with `node scripts/install.mjs --status`. Updating this checkout leaves installed copies untouched, so reinstall for the same scope and review hook trust in each host straight away.
 
 ---
 
@@ -51,13 +53,13 @@ zack-ai-lab-safeguard/
 
 ---
 
-## Coverage and limits
+## Coverage and honest limits
 
-1. **Project files** — `--gitignore` preserves local entries and adds missing rules. Only the exact filenames `.env.example`, `.env.sample`, `.env.template` and `.env.dist` are exempt from the environment filename check. Their contents are still inspected. Adding an ignore rule leaves previously tracked files in Git.
-2. **AI tools** — `PreToolUse` checks file access, searches, both ends of a patch, common shell commands and changes to installed controls. Checks account for symbolic links and Windows directory junctions. Use `*.ts` or `*.{ts,js}` to narrow a search. Empty, unrecognised, incomplete or explicitly truncated requests are denied.
-3. **Git** — The agent previews `git add` using selected changes and untracked files. `pre-commit` checks complete added or modified staged files, including pre-existing text. `pre-push` checks commit messages, annotated tags, merge results and non-HEAD refs. It checks the reachable history of new refs and `remote..local` for existing refs, skipping deletions. Large histories can take time. Unreadable objects, invalid updates or Git metadata over 32 MiB stop the check. The agent preview rejects `--pathspec-from-file`.
-4. **Local audit** — Blocked events write a timestamp, version, protocol, tool and fixed reason category to `~/.zack-ai-lab-safeguard/audit.jsonl`. Rotation at 1 MiB keeps one previous file. Set `SAFEGUARD_AUDIT=0` to disable logging. Log failures leave blocking decisions intact.
-5. **Limits** — Coverage depends on which matching events the host actually sends. Shell syntax, dynamically generated code, binary data, archives, external services and custom credential formats have detection limits. Untrusted hooks, a missing Node.js runtime or a timeout can leave a tool call unchecked. Pair the hooks with server-side checks. Revoke or rotate exposed credentials.
+1. **Project files** — `--gitignore` preserves local entries and appends missing rules. Only the exact filenames `.env.example`, `.env.sample`, `.env.template` and `.env.dist` are exempt from the environment filename check, and their contents are still scanned. Adding an ignore rule leaves previously tracked files in Git.
+2. **AI tools** — `PreToolUse` inspects file access, searches, both ends of a patch, common shell commands and changes to installed controls. It unwraps environment prefixes and wrapper commands (such as `env`, `command`, `sudo` and `&`), blocks inline scripts from altering installed hook files, catches Git global-option and environment bypasses (`--git-dir`, `--work-tree`, `--config-env`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`) and refuses `GIT binary patch` payloads. Path checks resolve symlinks and Windows directory junctions. Narrow searches with `*.ts`, `*.{ts,ps1}` or `type: "ts"`, and `grep -r` accepts safe `--include='*.ts'` filters. Empty, unrecognised, incomplete or explicitly truncated requests are refused straight away.
+3. **Git** — The agent previews `git add` using selected changes and untracked files. `pre-commit` checks complete added or modified staged files, including pre-existing lines. `pre-push` checks commit messages, annotated tags, merge results and non-HEAD refs. It scans reachable history for new refs and `remote..local` for existing refs, skipping deletions. Large histories can take a while. Unreadable objects, malformed updates or Git metadata over 32 MiB halt the check. The agent preview refuses `--pathspec-from-file`.
+4. **Local audit** — Blocked events write a timestamp, version, protocol, tool and fixed reason category to `~/.zack-ai-lab-safeguard/audit.jsonl`. Logs rotate at 1 MiB, keeping one previous file. Set `SAFEGUARD_AUDIT=0` to disable logging. Log failures never affect blocking decisions.
+5. **Honest limits** — Protection covers only matching events the host actually sends. Complex shell syntax, dynamically generated code, binary data, archives, external services and custom credential formats all have detection limits. Untrusted hooks, a missing Node.js runtime or a timeout can leave a tool call unchecked. Pair these hooks with native Git checks and server-side guards. If a real credential appears exposed, revoke or rotate it straight away.
 
 ---
 
@@ -78,12 +80,12 @@ node scripts/install.mjs --status
 node scripts/install.mjs --status --project /path/to/repo
 node scripts/install.mjs --audit 20
 
-# Remove the matching installation, preserving other settings and .gitignore
+# Tidy removal for the matching scope, preserving other settings and .gitignore
 node scripts/install.mjs --project /path/to/repo --platforms=antigravity,codex --uninstall --git-hook
 node scripts/install.mjs --global --uninstall --git-hook
 ```
 
-The installer runs core verification before writing by default. Use `--home-dir <dir>` to isolate global installation files and leave global Git configuration alone. `[INSTALLED]` describes matching local files and configuration. Check trust in the host separately. `[OUTDATED]` indicates an older version, `[DRIFT]` a file, command or path mismatch, and `[INVALID]` an unreadable or invalid configuration.
+The installer runs core verification before writing by default. Use `--home-dir <dir>` to isolate global installation files without touching global Git config. `[INSTALLED]` means local files and config match; double-check trust in each host separately. `[OUTDATED]` flags an older release, `[DRIFT]` a file, command or path mismatch, and `[INVALID]` an unreadable or broken config.
 
 Install project `--git-hook` in the primary working tree with a `.git` directory. Linked worktrees share its native hooks. Existing hooks are backed up to `.pre-safeguard`. Executable hooks run after the check and the originals are restored on removal. Review any competing `core.hooksPath`, backup collisions or local edits before retrying. A clone needs its own native hook installation.
 
@@ -94,7 +96,7 @@ node hooks/zack-ai-lab-safeguard.mjs --scan /path/to/repo
 node hooks/zack-ai-lab-safeguard.mjs --scan . --respect-gitignore --json
 ```
 
-The default scan inspects text **including ignored files**. An ignored untracked filename alone does not trigger a finding. Inside a Git worktree, `--respect-gitignore` limits content checks to tracked and non-ignored untracked files. Both modes skip `.git`, `node_modules`, link targets, binary and special files, with counts for each category. Results show the first matching line for up to six distinct rules per file. Credential values are fully redacted.
+The default scan inspects text **including ignored files**. An ignored untracked filename alone does not raise an alert. Inside a Git worktree, `--respect-gitignore` restricts content checks to tracked and non-ignored untracked files. Both modes skip `.git`, `node_modules`, link targets, binary and special files, reporting counts for each category. Findings list the first matching line for up to six distinct rules per file, with credential values fully redacted.
 
 | Exit code | Meaning |
 | --- | --- |

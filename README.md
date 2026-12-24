@@ -2,6 +2,8 @@
 
 > **繁體中文** | [English](./README.en.md) | [版本與升級紀錄](./CHANGELOG.md)
 
+> **`.env` 密鑰隔離 · 四平台 AI Agent `PreToolUse` 與原生 Git（`pre-commit` + `pre-push`）雙鎖硬攔截**
+
 用一份零外部相依的 Node.js 腳本檢查 AI 工具操作、Git 提交與推送。也可以單獨掃描資料夾。需要 Node.js 18 以上版本。Git 功能需要支援 `--diff-merges=first-parent` 的 Git。建議先在專案執行 `npm test` 和 `npm run scan`，無須安裝依賴。
 
 **從舊版升級**時，先以 `node scripts/install.mjs --status` 確認安裝範圍。更新原始碼不會更新已複製的 Hook。依原本範圍重新安裝，並在宿主工具重新檢查信任設定。
@@ -54,7 +56,7 @@ zack-ai-lab-safeguard/
 ## 檢查範圍與限制
 
 1. **專案檔案**　`--gitignore` 會保留原有內容並補上缺少的規則。只有 `.env.example`、`.env.sample`、`.env.template`、`.env.dist` 這四個完整檔名享有環境檔例外，內容仍會掃描。已追蹤檔案不會因新增忽略規則而自動取消追蹤。
-2. **AI 工具**　`PreToolUse` 檢查讀寫、搜尋、修補檔來源與目的地、常見終端指令，以及已安裝的設定和腳本。檔案路徑會檢查符號連結與 Windows 目錄連結。搜尋可用 `*.ts`、`*.{ts,js}` 縮小範圍。空白、無法辨識、必要欄位缺失或標示已截斷的請求會被拒絕。
+2. **AI 工具**　`PreToolUse` 檢查讀寫、搜尋、修補檔來源與目的地、常見終端指令，以及已安裝的設定和腳本。會自動展開環境變數前綴與包裝指令（如 `env`、`command`、`sudo`、`&`）、攔截行內腳本竄改已安裝門禁檔、Git 全域參數與環境變數繞過（`--git-dir`、`--work-tree`、`--config-env`、`GIT_CONFIG_PARAMETERS`、`GIT_CONFIG_GLOBAL`）以及 `GIT binary patch`。檔案路徑會檢查符號連結與 Windows 目錄連結。搜尋可用 `*.ts`、`*.{ts,ps1}` 或 `type: "ts"` 縮小範圍，`grep -r` 亦支援 `--include='*.ts'`。空白、無法辨識、必要欄位缺失或標示已截斷的請求會被拒絕。
 3. **Git**　Agent 的 `git add` 預檢會依指定路徑檢查變動與未追蹤檔案。`pre-commit` 讀取暫存區每個新增或修改後的完整檔案，包含原來已存在的文字。`pre-push` 檢查提交訊息、附註標籤、合併結果和非目前分支。新遠端分支檢查可追溯的全部歷史，既有分支檢查 `remote..local`，刪除分支會略過。大型歷史可能較慢。無法讀取物件、無法驗證推送資料或 Git 清單超過 32 MiB 時會中止。Agent 預檢不接受 `--pathspec-from-file`。
 4. **本機稽核**　阻擋時嘗試寫入 `~/.zack-ai-lab-safeguard/audit.jsonl`，只保存時間、版本、協議、工具名稱和固定原因分類。檔案滿 1 MiB 時輪替，保留一份前檔。`SAFEGUARD_AUDIT=0` 可停用。稽核失敗不會改變攔截決定。
 5. **安全邊界**　工具只處理宿主實際送來且符合 matcher 的請求。終端語法、動態產生的程式、二進位檔、封裝檔、外部服務及自訂憑證格式都有偵測限制。當宿主未信任設定、找不到 Node.js 或 Hook 逾時，防護可能不會執行。建議同時使用原生 Git Hook 和伺服器端檢查。若疑似真實憑證已外洩，應先撤銷或輪替。

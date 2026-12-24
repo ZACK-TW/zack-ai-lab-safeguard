@@ -294,6 +294,39 @@ function hasWildcard(str) {
   return /[*?\[{]/.test(str);
 }
 
+function globMatchesName(glob, literal) {
+  if (!glob || glob.length > 128) return false;
+  const collapsed = glob.replace(/\*+/g, '*');
+  let pattern = '^';
+  for (let i = 0; i < collapsed.length; i++) {
+    const ch = collapsed[i];
+    if (ch === '*') {
+      pattern += '.*';
+    } else if (ch === '?') {
+      pattern += '.';
+    } else if (ch === '[') {
+      const close = collapsed.indexOf(']', i + 1);
+      if (close > i + 1) {
+        let body = collapsed.slice(i + 1, close);
+        if (body.startsWith('!')) body = '^' + body.slice(1);
+        body = body.replace(/\\/g, '\\\\');
+        pattern += `[${body}]`;
+        i = close;
+      } else {
+        pattern += '\\[';
+      }
+    } else {
+      pattern += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  pattern += '$';
+  try {
+    return new RegExp(pattern, 'i').test(literal);
+  } catch {
+    return false;
+  }
+}
+
 function isSecretBasename(lower, allowGlobs) {
   if (!lower) return false;
 
@@ -309,6 +342,14 @@ function isSecretBasename(lower, allowGlobs) {
     if (/^\*\.(?:pem|key|p12|pfx|jks|keystore)$/i.test(lower)) return true;
     if (/^id_(?:rsa|dsa|ecdsa|ed25519)[*?\[].*$/i.test(lower)) return true;
     if (/firebase-adminsdk.*\.json$/i.test(lower)) return true;
+    if (/^[.\[?]/.test(lower) &&
+        ['.env', '.env.local', '.env.production'].some((sample) => globMatchesName(lower, sample))) {
+      return true;
+    }
+    if (lower.startsWith('id_') &&
+        ['id_rsa', 'id_dsa', 'id_ecdsa', 'id_ed25519'].some((sample) => globMatchesName(lower, sample))) {
+      return true;
+    }
   }
 
   // Keep the allowlist identical to the .gitignore template.
@@ -376,6 +417,10 @@ function isSecretFilePath(rawPath, { allowGlobs = true } = {}) {
   if (/(?:^|\/)\.aws\/credentials$/i.test(norm1)) return true;
   if (isSecretBasename(path.posix.basename(norm1).toLowerCase(), allowGlobs)) {
     return true;
+  }
+  if (allowGlobs && hasWildcard(norm1) && norm1.includes('[')) {
+    const globBase = norm1.split(/\/(?![^\[]*\])/).pop().toLowerCase();
+    if (isSecretBasename(globBase, true)) return true;
   }
 
   // Variant 2: POSIX backslash-escape de-obfuscation (catches \.env, .e\nv, .en\v, ./\.env)
@@ -455,9 +500,13 @@ const SECRET_QUERY_REGEX =
   /(?:API_KEY|SECRET_KEY|ACCESS_TOKEN|CHANNEL_ACCESS_TOKEN|CHANNEL_SECRET|N8N_API_KEY|PRIVATE_KEY|PASSWORD|PASSWD|AUTH_TOKEN|BEARER|CREDENTIAL|TOKEN|SECRET|LINE_|N8N_|OPENAI|ANTHROPIC|GEMINI|DATABASE_URL|sk-|AIza|ghp_|xai-|\bKEY\b)/i;
 
 const CODE_EXTENSIONS = new Set('ts tsx js jsx mjs cjs py go rs rb java kt swift c cpp h hpp cs php md html css scss vue svelte sql sh ps1'.split(' '));
+const SAFE_GREP_TYPES = new Set([
+  ...CODE_EXTENSIONS,
+  'typescript', 'javascript', 'python', 'rust', 'ruby', 'kotlin', 'csharp', 'markdown', 'shell', 'powershell',
+]);
 
 function isCodeGlob(pattern) {
-  const match = /^(?:\*\*\/)?\*\.(?:\{([a-z,]+)\}|([a-z]+))$/i.exec(pattern.trim());
+  const match = /^(?:\*\*\/)?\*\.(?:\{([a-z0-9,]+)\}|([a-z0-9]+))$/i.exec(pattern.trim());
   return Boolean(match && (match[1] || match[2]).toLowerCase().split(',').every((ext) => CODE_EXTENSIONS.has(ext)));
 }
 
@@ -493,19 +542,24 @@ function isProtectedSafeguardInstallPath(rawPath, baseDir) {
   const protectedPath = (file) => {
     const norm = file.replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
     const home = os.homedir().replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
-    const codex = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')).replace(/\\/g, '/').toLowerCase();
+    const codex = path.resolve(process.env.CODEX_HOME || path.join(os.homedir(), '.codex')).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '');
     return norm === `${codex}/hooks.json` ||
+      norm === `${codex}/hooks` ||
       norm === `${codex}/hooks/zack-ai-lab-safeguard.mjs` ||
+      norm === `${home}/.zack-ai-lab-safeguard` ||
       norm === `${home}/.zack-ai-lab-safeguard/audit.jsonl` ||
       norm === `${home}/.zack-ai-lab-safeguard/audit.jsonl.1` ||
       norm === `${home}/.gemini/config/hooks.json` ||
+      norm === `${home}/.gemini/config/hooks` ||
       norm === `${home}/.gemini/config/hooks/zack-ai-lab-safeguard.mjs` ||
       norm === `${home}/.zack-ai-lab-safeguard/git-hooks` ||
       norm.startsWith(`${home}/.zack-ai-lab-safeguard/git-hooks/`) ||
       /\/\.claude\/settings(?:\.local)?\.json$/.test(norm) ||
       /\/\.(?:agents|codex)\/hooks\.json$/.test(norm) ||
+      /\/\.(?:agents|codex|claude|grok)\/hooks$/.test(norm) ||
       /\/\.(?:agents|codex|claude|grok)\/hooks\/zack-ai-lab-safeguard\.mjs$/.test(norm) ||
       /\/\.grok\/hooks\/zack-ai-lab-safeguard\.json$/.test(norm) ||
+      /\/\.git\/hooks$/.test(norm) ||
       /\/\.git\/hooks\/(?:pre-commit|pre-push|zack-ai-lab-safeguard\.mjs)(?:\.pre-safeguard)?$/.test(norm);
   };
   if (protectedPath(resolved)) return true;
@@ -795,6 +849,127 @@ function commandName(token) {
   return path.posix.basename((token || '').replace(/\\/g, '/')).toLowerCase().replace(/\.exe$/, '');
 }
 
+function unwrapCommandTokens(tokens) {
+  const envAssignments = [];
+  let sawEnv = false;
+  let i = 0;
+  while (i < tokens.length) {
+    while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=.*$/.test(tokens[i])) {
+      envAssignments.push(tokens[i++]);
+    }
+    if (i >= tokens.length) break;
+    const head = commandName(tokens[i]);
+    if (head === '&') {
+      i++;
+      continue;
+    }
+    if (['command', 'exec', 'time', 'nohup', 'builtin'].includes(head)) {
+      i++;
+      while (i < tokens.length) {
+        const t = tokens[i];
+        if (head === 'exec' && t === '-a' && i + 1 < tokens.length) {
+          i += 2;
+          continue;
+        }
+        if (t === '--') {
+          i++;
+          break;
+        }
+        if (t === '-p' || t === '-v' || t === '-V' || (head === 'exec' && t === '-l')) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (head === 'env') {
+      sawEnv = true;
+      i++;
+      while (i < tokens.length) {
+        const t = tokens[i];
+        if (t === '--') {
+          i++;
+          break;
+        }
+        if (t === '-u' || t === '--unset' || t === '-C' || t === '--chdir') {
+          i += 2;
+          continue;
+        }
+        if (
+          t === '-i' || t === '-0' || t === '--ignore-environment' || t === '--null' ||
+          t === '-S' || t === '--split-string' ||
+          /^--(?:unset|chdir)=/.test(t)
+        ) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (head === 'sudo') {
+      i++;
+      while (i < tokens.length) {
+        const t = tokens[i];
+        if (t === '--') {
+          i++;
+          break;
+        }
+        if (/^-[ugChprt]$/.test(t) && i + 1 < tokens.length) {
+          i += 2;
+          continue;
+        }
+        if (t.startsWith('-')) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (head === 'nice') {
+      i++;
+      while (i < tokens.length) {
+        const t = tokens[i];
+        if (t === '-n' && i + 1 < tokens.length) {
+          i += 2;
+          continue;
+        }
+        if (/^-[0-9]+$|^--adjustment=/.test(t)) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      continue;
+    }
+    if (head === 'timeout') {
+      i++;
+      while (i < tokens.length) {
+        const t = tokens[i];
+        if (t === '--') {
+          i++;
+          break;
+        }
+        if ((t === '-k' || t === '-s' || t === '--kill-after' || t === '--signal') && i + 1 < tokens.length) {
+          i += 2;
+          continue;
+        }
+        if (t.startsWith('-')) {
+          i++;
+          continue;
+        }
+        break;
+      }
+      if (i < tokens.length) i++; // skip duration operand
+      continue;
+    }
+    break;
+  }
+  return { tokens: tokens.slice(i), envAssignments, sawEnv };
+}
+
 function pathCandidates(tokens) {
   const candidates = new Set();
   let excluded = false;
@@ -811,6 +986,8 @@ function pathCandidates(tokens) {
     candidates.add(token);
     for (const word of token.split(/\s+/)) {
       candidates.add(word);
+      const psParam = /^-[a-zA-Z][a-zA-Z0-9_-]*:(.+)$/.exec(word);
+      if (psParam) candidates.add(psParam[1]);
       const parts = word.includes('{') && word.includes('}')
         ? word.split(/[=<>|`()]/) : word.split(/[=<>|`(),{}]/);
       for (const part of parts) if (part) candidates.add(part);
@@ -848,9 +1025,9 @@ function timeLeft() {
   return ms;
 }
 
-function runGit(repoDir, gitArgs) {
+function runGit(repoDir, gitArgs, extraGitArgs = []) {
   try {
-    return execFileSync('git', [...GIT_ARGS, ...gitArgs], {
+    return execFileSync('git', [...GIT_ARGS, ...extraGitArgs, ...gitArgs], {
       cwd: repoDir, encoding: 'utf8', env: GIT_ENV, windowsHide: true, timeout: timeLeft(),
       stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024,
     });
@@ -859,8 +1036,8 @@ function runGit(repoDir, gitArgs) {
   }
 }
 
-function workTreeRoot(dir) {
-  return runGit(dir, ['rev-parse', '--show-toplevel'])?.replace(/\r?\n$/, '');
+function workTreeRoot(dir, extraGitArgs = []) {
+  return runGit(dir, ['rev-parse', '--show-toplevel'], extraGitArgs)?.replace(/\r?\n$/, '');
 }
 
 function gitFailure(action) {
@@ -969,10 +1146,10 @@ function scanRegularFile(full, label) {
 
 // Read the exact staged / committed blobs. Git diff text can be suppressed by
 // attributes and excludes some merge changes. --batch frames blobs by byte count.
-async function inspectBlobs(dir, objects, action) {
+async function inspectBlobs(dir, objects, action, extraGitArgs = []) {
   const entries = [...objects.entries()];
   if (!entries.length) return null;
-  const child = spawn('git', [...GIT_ARGS, 'cat-file', '--batch'], {
+  const child = spawn('git', [...GIT_ARGS, ...extraGitArgs, 'cat-file', '--batch'], {
     cwd: dir, env: GIT_ENV, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], timeout: timeLeft(),
   });
   let failed = false;
@@ -1034,8 +1211,8 @@ async function inspectBlobs(dir, objects, action) {
   }
 }
 
-async function inspectChangeSet(dir, gitArgs, action) {
-  const raw = runGit(dir, gitArgs);
+async function inspectChangeSet(dir, gitArgs, action, extraGitArgs = []) {
+  const raw = runGit(dir, gitArgs, extraGitArgs);
   if (raw === null) return gitFailure(action);
   const records = raw.split('\0');
   const objects = new Map();
@@ -1058,7 +1235,7 @@ async function inspectChangeSet(dir, gitArgs, action) {
     const link = mode === '120000';
     if (link || !objects.has(id)) objects.set(id, { file, link });
   }
-  return inspectBlobs(dir, objects, action);
+  return inspectBlobs(dir, objects, action, extraGitArgs);
 }
 
 function formatFindings(findings) {
@@ -1205,14 +1382,16 @@ function extractCommandSubstitutions(seg) {
 function checkShellSecretAccess(segment, baseDir) {
   const trimmed = segment.trim();
   const segTokens = tokenizeSegment(trimmed);
-  const cmdHead = commandName(segTokens[0]);
+  const { tokens: effTokens, sawEnv } = unwrapCommandTokens(segTokens);
+  const cmdHead = commandName(effTokens[0]);
 
-  // 1. Block full environment variable dumps (`printenv`, `env`, `env | ...`, `export -p`, `declare -p`, `Get-ChildItem Env:`)
+  // 1. Block full environment variable dumps (`printenv`, `env`, `env FOO=1`, `env | ...`, `export -p`, `declare -p`, `Get-ChildItem Env:`)
   if (
     /(?:^|\s|\|)(?:printenv(?=$|\s|\|)|export\s+-p\b|declare\s+-[a-zA-Z]*p[a-zA-Z]*\b|(?:Get-ChildItem|gci|dir|ls|Get-Item)\s+(?:-Path\s+)?Env:(?=$|\s|\\|\/|\*|["'])|\[(?:System\.)?Environment\]::GetEnvironmentVariables)/i.test(
       trimmed
     ) ||
-    /^env(?:\s+(?:-[0u]|--null)|\s*[|>]|$)/i.test(trimmed)
+    /^env(?:\s+(?:-[0u]|--null)|\s*[|>]|$)/i.test(trimmed) ||
+    (sawEnv && effTokens.length === 0)
   ) {
     return BANNER + ' 禁止傾印系統環境變數清單（可能暴露密鑰）。請改用具體的非敏感變數檢查。';
   }
@@ -1262,9 +1441,19 @@ function checkShellSecretAccess(segment, baseDir) {
     }
   }
 
-  if (/^(?:rm|del|erase|rmdir|remove-item|ri|mv|move|move-item|rename-item|cp|copy|copy-item|tee|tee-object|new-item|sed|truncate|set-content|sc|add-content|ac|out-file|chmod|chown|unlink)$/.test(cmdHead)) {
-    for (const target of segTokens.slice(1)) {
-      if (!target || target.startsWith('-')) continue;
+  const MUTATE_CMD_REGEX = /^(?:rm|del|erase|rmdir|rd|remove-item|ri|mv|move|move-item|mi|rename-item|rni|cp|copy|copy-item|cpi|tee|tee-object|new-item|ni|sed|truncate|set-content|sc|add-content|ac|clear-content|clc|out-file|chmod|chown|unlink|ln|mklink|dd|install|sponge)$/;
+  const isInPlaceScript = (cmdHead === 'perl' || cmdHead === 'ruby') && effTokens.some((t) => /^-[a-zA-Z]*i/.test(t));
+  if (MUTATE_CMD_REGEX.test(cmdHead) || isInPlaceScript) {
+    for (const rawTarget of effTokens.slice(1)) {
+      if (!rawTarget) continue;
+      let target = rawTarget;
+      const attached = /^(?:--?[a-zA-Z][a-zA-Z0-9_-]*[=:]|of=)(.+)$/i.exec(rawTarget);
+      if (attached) {
+        target = attached[1];
+      } else if (rawTarget.startsWith('-')) {
+        continue;
+      }
+      if (!target) continue;
       if (isSecretShellTarget(target, baseDir)) return BANNER + ' 禁止透過終端機異動敏感檔案。';
       if (isProtectedSafeguardInstallPath(target, baseDir) ||
           (/hookspath/i.test(trimmed) && isGitConfigFile(target, baseDir))) {
@@ -1300,50 +1489,63 @@ function checkShellSecretAccess(segment, baseDir) {
     return BANNER + ' 禁止透過 docker inspect 傾印容器環境變數（Env）。';
   }
 
-  // 5c. Indirect secret reads: recursive grep / findstr /S & ripgrep hidden/no-ignore
+  // 5c. Indirect secret reads: recursive grep / findstr /S, ripgrep hidden/no-ignore & PowerShell -Force | reader
   {
-    const hasEnvExclude = segTokens.some((t, idx) =>
+    const hasEnvExclude = effTokens.some((t, idx) =>
       /^--exclude=(?:\*\.env|\.env\*)$/i.test(t) ||
-      (t === '--exclude' && /^\.env\*$/.test(segTokens[idx + 1])) ||
+      (t === '--exclude' && /^\.env\*$/.test(effTokens[idx + 1])) ||
       /^(?:--glob=|-g)?!\.env\*$/i.test(t)
     );
 
     if (
       (cmdHead === 'grep' || cmdHead === 'egrep' || cmdHead === 'fgrep') &&
-      segTokens.some((t) => t === '--recursive' || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t)) &&
+      effTokens.some((t) => t === '--recursive' || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(t)) &&
       !hasEnvExclude
     ) {
       const positionals = [];
-      for (let i = 1; i < segTokens.length; i++) {
-        const t = segTokens[i];
+      const includeGlobs = [];
+      for (let i = 1; i < effTokens.length; i++) {
+        const t = effTokens[i];
         if (t === '-e' || t === '--regexp' || t === '-m' || t === '-A' || t === '-B' || t === '-C') {
-          if (t === '-e' || t === '--regexp') positionals.push(segTokens[++i] || '');
+          if (t === '-e' || t === '--regexp') positionals.push(effTokens[++i] || '');
           else i++;
+          continue;
+        }
+        if (t === '--include' || t === '--exclude' || t === '--exclude-dir') {
+          const val = effTokens[++i] || '';
+          if (t === '--include') includeGlobs.push(val);
+          continue;
+        }
+        if (/^--include=/i.test(t)) {
+          includeGlobs.push(t.slice('--include='.length));
           continue;
         }
         if (t.startsWith('-')) continue;
         positionals.push(t);
       }
-      const patternArg = positionals[0] || '';
-      const targetArgs = positionals.slice(1);
-      const effectiveDirs = targetArgs.length > 0 ? targetArgs : ['.'];
-      const hasSecretQuery = SECRET_QUERY_REGEX.test(patternArg) || /^(?:\.\*|\.\+|\\\.+|=|\.)$/.test(patternArg);
-      const targetHasSecret = effectiveDirs.some((d) => dirContainsSecretFile(resolveDir(baseDir, d)));
-      if (hasSecretQuery || targetHasSecret) {
-        return BANNER + ' grep -r 不遵守 .gitignore，可能間接印出 .env 內容。請改用 git grep、指定子目錄（如 src/），或加上 --exclude=\'.env*\'。';
+      const hasSafeInclude = includeGlobs.length > 0 && includeGlobs.every(isCodeGlob);
+      if (!hasSafeInclude) {
+        const patternArg = positionals[0] || '';
+        const targetArgs = positionals.slice(1);
+        const effectiveDirs = targetArgs.length > 0 ? targetArgs : ['.'];
+        const hasSecretQuery = SECRET_QUERY_REGEX.test(patternArg) || /^(?:\.\*|\.\+|\\\.+|=|\.)$/.test(patternArg);
+        const targetHasSecret = effectiveDirs.some((d) => dirContainsSecretFile(resolveDir(baseDir, d)));
+        if (hasSecretQuery || targetHasSecret) {
+          return BANNER + ' grep -r 不遵守 .gitignore，可能間接印出 .env 內容。請改用 git grep、指定子目錄（如 src/），或加上 --exclude=\'.env*\'。';
+        }
       }
     }
 
     if (
       cmdHead === 'findstr' &&
-      segTokens.some((t) => /^\/[a-zA-Z]*s[a-zA-Z]*$/i.test(t))
+      effTokens.some((t) => /^\/[a-zA-Z]*s[a-zA-Z]*$/i.test(t))
     ) {
       return BANNER + ' findstr /s 不遵守 .gitignore，可能間接印出 .env 內容。請改用 git grep 或指定不含 .env 的子目錄。';
     }
 
     if (
       (cmdHead === 'rg' || cmdHead === 'ripgrep' || cmdHead === 'ag') &&
-      segTokens.some((t) =>
+      effTokens.some((t) =>
         /^--(?:hidden|unrestricted|no-ignore(?:-dot|-vcs)?)$/.test(t) ||
         t === '-.' ||
         /^-[u]+$/.test(t)
@@ -1351,6 +1553,14 @@ function checkShellSecretAccess(segment, baseDir) {
       !hasEnvExclude
     ) {
       return `${BANNER} ${cmdHead} 加上 --hidden / -u / --no-ignore 會搜尋 .env 等隱藏與忽略檔案，已攔截。`;
+    }
+
+    if (
+      /(?:^|\s)(?:get-childitem|gci|dir|ls)\b[^|]*\s-(?:force|hidden)\b/i.test(trimmed) &&
+      /\|\s*(?:get-content|gc|cat|type|select-string|sls|foreach-object|%)\b/i.test(trimmed) &&
+      dirContainsSecretFile(baseDir)
+    ) {
+      return BANNER + ' 禁止列出隱藏檔（-Force / -Hidden）並管線讀取內容，避免間接暴露 .env 等敏感檔案。';
     }
   }
 
@@ -1392,29 +1602,41 @@ function checkShellSecretAccess(segment, baseDir) {
     return `${BANNER} 禁止透過腳本讀取敏感密鑰檔案「${inlineEnvMatch[1]}」。`;
   }
 
+  // 8b. Inline script self-protection: block mutating installed safeguard paths or git hooksPath
+  if (
+    /(?:^|\||\s)(?:node|bun|deno|tsx|ts-node|python|python3|py|ruby|perl|php)(?=$|\s)/i.test(trimmed) &&
+    /(?:writeFile|appendFile|unlink|rmSync|rmdir|rename|truncate|copyFile|chmod|os\.remove|os\.unlink|os\.rename|shutil\.|write_text|write_bytes|File\.write|File\.delete|file_put_contents|\bopen\s*\([^)]*,\s*['"][wax+])/i.test(collapsed)
+  ) {
+    for (const quoteRe of [/'([^']+)'/g, /"([^"]+)"/g, /`([^`]+)`/g]) {
+      for (const litMatch of collapsed.matchAll(quoteRe)) {
+        const lit = litMatch[1];
+        if (
+          isProtectedSafeguardInstallPath(lit, baseDir) ||
+          (isGitConfigFile(lit, baseDir) && /hookspath/i.test(collapsed))
+        ) {
+          return BANNER + ' 自我保護：禁止透過腳本修改或刪除已安裝的安全門禁或 Git 設定。';
+        }
+      }
+    }
+  }
+
   return null;
 }
 
 function parseGitCommand(segment, currentDir) {
-  const tokens = tokenizeSegment(segment);
+  const { tokens, envAssignments } = unwrapCommandTokens(tokenizeSegment(segment));
   if (tokens.length < 2) return null;
 
-  const WRAPPERS = new Set(['command', 'sudo', 'exec', 'time']);
-  let startIdx = 0;
-  while (startIdx < tokens.length && WRAPPERS.has(path.basename(tokens[startIdx]).toLowerCase())) {
-    startIdx++;
-  }
-  if (startIdx >= tokens.length) return null;
-
-  const first = path.basename(tokens[startIdx]).toLowerCase();
-  if (first !== 'git' && first !== 'git.exe') return null;
+  if (commandName(tokens[0]) !== 'git') return null;
 
   let repoOverride = null;
+  let gitDirOverride = null;
+  let workTreeOverride = null;
   let subcommand = null;
   const subArgs = [];
   const configOverrides = [];
 
-  for (let i = startIdx + 1; i < tokens.length; i++) {
+  for (let i = 1; i < tokens.length; i++) {
     const t = tokens[i];
     if (!subcommand) {
       if (t === '-C' && i + 1 < tokens.length) {
@@ -1433,6 +1655,34 @@ function parseGitCommand(segment, currentDir) {
         configOverrides.push(t.slice(2).replace(/^=/, ''));
         continue;
       }
+      if (t === '--config-env' && i + 1 < tokens.length) {
+        configOverrides.push(tokens[++i]);
+        continue;
+      }
+      if (t.startsWith('--config-env=')) {
+        configOverrides.push(t.slice('--config-env='.length));
+        continue;
+      }
+      if (t === '--git-dir' && i + 1 < tokens.length) {
+        gitDirOverride = resolveDir(repoOverride || currentDir, tokens[++i]);
+        continue;
+      }
+      if (t.startsWith('--git-dir=')) {
+        gitDirOverride = resolveDir(repoOverride || currentDir, t.slice('--git-dir='.length));
+        continue;
+      }
+      if (t === '--work-tree' && i + 1 < tokens.length) {
+        workTreeOverride = resolveDir(repoOverride || currentDir, tokens[++i]);
+        continue;
+      }
+      if (t.startsWith('--work-tree=')) {
+        workTreeOverride = resolveDir(repoOverride || currentDir, t.slice('--work-tree='.length));
+        continue;
+      }
+      if (['--namespace', '--super-prefix', '--exec-path', '--list-cmds'].includes(t) && i + 1 < tokens.length) {
+        i++;
+        continue;
+      }
       if (t.startsWith('-')) continue;
       subcommand = t.toLowerCase();
     } else {
@@ -1441,17 +1691,17 @@ function parseGitCommand(segment, currentDir) {
   }
 
   if (!subcommand) return null;
-  return { repoOverride, subcommand, subArgs, configOverrides };
+  return { repoOverride, gitDirOverride, workTreeOverride, subcommand, subArgs, configOverrides, envAssignments };
 }
 
-function worktreeChanges(repoDir, paths, { trackedOnly = false, force = false, action = 'add' } = {}) {
-  const root = workTreeRoot(repoDir);
+function worktreeChanges(repoDir, paths, { trackedOnly = false, force = false, action = 'add', extraGitArgs = [] } = {}) {
+  const root = workTreeRoot(repoDir, extraGitArgs);
   if (!root) return gitFailure(action);
   const args = ['ls-files', '-z', '--full-name', '--modified'];
   if (!trackedOnly) args.push('--others');
   if (!force) args.push('--exclude-standard');
   // Without paths, -A and -u operate on the full repository even in a subdirectory.
-  const names = runGit(paths.length ? repoDir : root, [...args, '--', ...paths]);
+  const names = runGit(paths.length ? repoDir : root, [...args, '--', ...paths], extraGitArgs);
   if (names === null) return gitFailure(action);
   for (const file of new Set(names.split('\0'))) {
     timeLeft();
@@ -1478,7 +1728,7 @@ function worktreeChanges(repoDir, paths, { trackedOnly = false, force = false, a
   return null;
 }
 
-function inspectGitAdd(repoDir, subArgs) {
+function inspectGitAdd(repoDir, subArgs, extraGitArgs = []) {
   const paths = [];
   let afterDash = false;
   let force = false;
@@ -1501,7 +1751,7 @@ function inspectGitAdd(repoDir, subArgs) {
       return blockedFile(file, 'add');
     }
   }
-  return worktreeChanges(repoDir, paths, { trackedOnly, force });
+  return worktreeChanges(repoDir, paths, { trackedOnly, force, extraGitArgs });
 }
 
 function parseCommitOptions(args) {
@@ -1543,20 +1793,20 @@ function parseCommitOptions(args) {
   return { flags, files, messageFiles, messages };
 }
 
-function commitId(repoDir, ref) {
-  const id = runGit(repoDir, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'])?.trim();
+function commitId(repoDir, ref, extraGitArgs = []) {
+  const id = runGit(repoDir, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'], extraGitArgs)?.trim();
   return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id) ? id : null;
 }
 
-function inspectGitLogRange(dir, range) {
+function inspectGitLogRange(dir, range, extraGitArgs = []) {
   return inspectChangeSet(dir, [
     'log', ...RAW_CHANGES, '--root', '--diff-merges=first-parent', '--no-notes',
     '--format=M%B', ...range, '--',
-  ], 'push');
+  ], 'push', extraGitArgs);
 }
 
 // PreToolUse is a preview. Only the native hook receives the final ref updates.
-async function inspectPushCommand(dir, args) {
+async function inspectPushCommand(dir, args, extraGitArgs = []) {
   const values = [];
   let all = false;
   let remote;
@@ -1576,49 +1826,57 @@ async function inspectPushCommand(dir, args) {
     }
   }
   remote ??= values.shift();
-  if (all) return inspectGitLogRange(dir, ['--branches', '--tags']);
+  if (all) return inspectGitLogRange(dir, ['--branches', '--tags'], extraGitArgs);
   const refs = values.length ? values : ['HEAD'];
   const ranges = new Set();
   for (const refspec of refs) {
     const [src, dst] = refspec.replace(/^\+/, '').split(':');
     if (!src && dst) continue; // deletion
-    if (!src || src.includes('*')) return inspectGitLogRange(dir, ['--branches', '--tags']);
-    const id = commitId(dir, src);
+    if (!src || src.includes('*')) return inspectGitLogRange(dir, ['--branches', '--tags'], extraGitArgs);
+    const id = commitId(dir, src, extraGitArgs);
     if (!id) return gitFailure('push');
     let base = null;
     if (!remote && !values.length) {
-      base = commitId(dir, '@{u}');
+      base = commitId(dir, '@{u}', extraGitArgs);
     } else if (remote && /^[\w.-]+$/.test(remote)) {
-      const branch = (dst || (src === 'HEAD' ? runGit(dir, ['symbolic-ref', '--short', 'HEAD'])?.trim() : src))
+      const branch = (dst || (src === 'HEAD' ? runGit(dir, ['symbolic-ref', '--short', 'HEAD'], extraGitArgs)?.trim() : src))
         ?.replace(/^refs\/heads\//, '');
-      if (branch) base = commitId(dir, `refs/remotes/${remote}/${branch}`);
+      if (branch) base = commitId(dir, `refs/remotes/${remote}/${branch}`, extraGitArgs);
     }
     ranges.add(base ? `${base}..${id}` : id);
   }
   for (const range of ranges) {
-    const blocked = await inspectGitLogRange(dir, [range]);
+    const blocked = await inspectGitLogRange(dir, [range], extraGitArgs);
     if (blocked) return blocked;
   }
   return null;
 }
 
-async function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = []) {
+async function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = [], extraGitArgs = []) {
   if (configOverrides.some((ov) => /^core\.hookspath(?:=|$)/i.test(ov))) {
-    return BANNER + ' 禁止透過 git -c core.hooksPath 停用安全檢查。';
+    return BANNER + ' 禁止透過 git -c / --config-env core.hooksPath 停用安全檢查。';
   }
   const noVerify = BANNER + ' 禁止使用 --no-verify / -n 繞過安全檢查。';
   if (subcommand === 'push') {
-    if (subArgs.includes('--no-verify')) return noVerify;
-    return inspectPushCommand(repoDir, subArgs);
+    for (const arg of subArgs) {
+      if (arg === '--') break;
+      if (/^--no-ver(?:i(?:f(?:y)?)?)?$/.test(arg)) return noVerify;
+    }
+    return inspectPushCommand(repoDir, subArgs, extraGitArgs);
   }
   const { flags, files, messageFiles, messages } = parseCommitOptions(subArgs);
-  if (flags.has('--no-verify') || flags.has('-n')) return noVerify;
+  if ([...flags].some((f) => /^--no-ver(?:i(?:f(?:y)?)?)?$/.test(f)) || flags.has('-n')) return noVerify;
   if (flags.has('--pathspec-from-file')) return gitFailure('commit --pathspec-from-file');
   for (const file of messageFiles) {
     if (!file || file === '-') return gitFailure('commit message');
     if (isSecretShellTarget(file, repoDir)) return blockedFile(file, 'commit');
-    const { findings } = scanRegularFile(path.resolve(repoDir, file), file);
-    if (findings.length) return blockedFindings(findings, 'commit');
+    let scanResult;
+    try {
+      scanResult = scanRegularFile(resolveDir(repoDir, file), file);
+    } catch {
+      return gitFailure('commit message');
+    }
+    if (scanResult.findings.length) return blockedFindings(scanResult.findings, 'commit');
   }
   const messageHits = scanSecretsInText(messages.join('\n'), '(commit message)');
   if (messageHits.length) return blockedFindings(messageHits, 'commit');
@@ -1628,12 +1886,12 @@ async function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverri
   const all = flags.has('--all') || flags.has('-a');
   const include = flags.has('--include') || flags.has('-i');
   if (all || files.length) {
-    const blocked = worktreeChanges(repoDir, files, { action: 'commit', trackedOnly: all });
+    const blocked = worktreeChanges(repoDir, files, { action: 'commit', trackedOnly: all, extraGitArgs });
     if (blocked) return blocked;
   }
   return inspectChangeSet(repoDir, [
     'diff', '--cached', ...RAW_CHANGES, '--', ...(include ? [] : files),
-  ], 'commit');
+  ], 'commit', extraGitArgs);
 }
 
 function normalizeShellCommand(args) {
@@ -1645,10 +1903,10 @@ function normalizeShellCommand(args) {
 }
 
 function extractWrappedSubcommand(seg) {
-  const tokens = tokenizeSegment(seg);
+  const { tokens } = unwrapCommandTokens(tokenizeSegment(seg));
   if (tokens.length < 3) return null;
 
-  const first = path.basename(tokens[0]).toLowerCase();
+  const first = commandName(tokens[0]);
   if (['bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'].includes(first)) {
     for (let i = 1; i < tokens.length - 1; i++) {
       const t = tokens[i];
@@ -1710,6 +1968,18 @@ async function inspectSingleCommandUnit(unit, currentDir, depth) {
 
   const gitCmd = parseGitCommand(unit, currentDir);
   if (gitCmd) {
+    if (gitCmd.configOverrides.some((ov) => /^core\.hookspath(?:=|$)/i.test(ov))) {
+      return BANNER + ' 禁止透過 git -c / --config-env core.hooksPath 停用安全檢查。';
+    }
+    for (const assignment of gitCmd.envAssignments) {
+      if (/^(?:GIT_CONFIG_PARAMETERS|GIT_CONFIG_KEY_\d+)=/i.test(assignment) && /core\.hookspath/i.test(assignment)) {
+        return BANNER + ' 禁止透過 Git 環境變數竄改 core.hooksPath。';
+      }
+      if ((gitCmd.subcommand === 'commit' || gitCmd.subcommand === 'push') && /^GIT_CONFIG_GLOBAL=/i.test(assignment)) {
+        return BANNER + ' 禁止透過 GIT_CONFIG_GLOBAL 繞過全域安全檢查。';
+      }
+    }
+
     if (gitCmd.subcommand === 'config' && gitCmd.subArgs.some((a) => /^core\.hookspath$/i.test(a))) {
       const operands = gitCmd.subArgs.filter((a) => !a.startsWith('-'));
       const readFlag = gitCmd.subArgs.some((a) => /^--(?:get(?:-all|-regexp|-urlmatch)?|list)$|^-l$/.test(a));
@@ -1731,16 +2001,20 @@ async function inspectSingleCommandUnit(unit, currentDir, depth) {
     }
 
     const repoDir = gitCmd.repoOverride ? resolveDir(currentDir, gitCmd.repoOverride) : currentDir;
+    const extraGitArgs = [];
+    if (gitCmd.gitDirOverride) extraGitArgs.push('--git-dir=' + gitCmd.gitDirOverride);
+    if (gitCmd.workTreeOverride) extraGitArgs.push('--work-tree=' + gitCmd.workTreeOverride);
 
     if (gitCmd.subcommand === 'add') {
-      const blockReason = inspectGitAdd(repoDir, gitCmd.subArgs);
+      const blockReason = inspectGitAdd(repoDir, gitCmd.subArgs, extraGitArgs);
       if (blockReason) return blockReason;
     } else if (gitCmd.subcommand === 'commit' || gitCmd.subcommand === 'push') {
       const blockReason = await inspectGitCommitOrPush(
         repoDir,
         gitCmd.subcommand,
         gitCmd.subArgs,
-        gitCmd.configOverrides
+        gitCmd.configOverrides,
+        extraGitArgs
       );
       if (blockReason) return blockReason;
     }
@@ -1776,6 +2050,8 @@ async function inspectCommandString(cmd, initialCwd, depth = 0) {
       currentDir = resolveDir(currentDir, cd[2].trim());
     } else if (/^(?:pop-location|popd)$/i.test(seg) && stack.length) {
       currentDir = stack.pop();
+    } else if (/^cd$/i.test(seg)) {
+      currentDir = os.homedir();
     }
   }
   return null;
@@ -1814,8 +2090,10 @@ function handleSearchTool(args, toolName, baseDir) {
   const filePattern = isFileGlobTool ? (args.pattern ?? args.Pattern ?? '') : '';
   const contentQuery = !isFileGlobTool ? (args.pattern ?? args.Pattern ?? args.Query ?? args.query ?? '') : '';
   const includes = args.Includes ?? args.includes ?? [];
+  const fileType = args.type ?? '';
   if (!validString(isFileGlobTool ? filePattern : contentQuery) ||
       typeof targetPath !== 'string' || typeof targetGlob !== 'string' ||
+      typeof fileType !== 'string' ||
       !Array.isArray(includes) || !includes.every(validString)) return invalidInput();
 
   if (targetPath && isSecretFilePath(targetPath, { allowGlobs: true })) {
@@ -1865,6 +2143,7 @@ function handleSearchTool(args, toolName, baseDir) {
 
     const hasSafeCodeGlob = Boolean(targetGlob && isCodeGlob(targetGlob));
     const hasOnlySafeIncludes = includes.length > 0 && includes.every(isCodeGlob);
+    const hasSafeCodeType = Boolean(fileType && SAFE_GREP_TYPES.has(fileType.trim().toLowerCase()));
     const searchDir = targetPath ? resolveDir(baseDir, targetPath) : baseDir;
     const looksLikeSecretQuery =
       Boolean(contentQuery) &&
@@ -1874,6 +2153,7 @@ function handleSearchTool(args, toolName, baseDir) {
       looksLikeSecretQuery &&
       !hasSafeCodeGlob &&
       !hasOnlySafeIncludes &&
+      !hasSafeCodeType &&
       dirContainsSecretFile(searchDir)
     ) {
       return respondDeny(
@@ -1924,8 +2204,7 @@ function handleFileWrite(args, baseDir) {
   if (blocked) return respondDeny(blocked);
   const content = extractWriteContent(args);
   if (content === null) return invalidInput();
-  if (isGitConfigFile(targetPath, baseDir) &&
-      /hookspath/i.test([content, args.old_string, args.Target, args.TargetContent].join('\n'))) {
+  if (isGitConfigFile(targetPath, baseDir) && /hookspath/i.test(JSON.stringify(args))) {
     return respondDeny(BANNER + ' 自我保護：禁止竄改 Git core.hooksPath。');
   }
   const findings = scanSecretsInText(content, targetPath);
@@ -1949,14 +2228,24 @@ function handleApplyPatch(args, baseDir) {
   const findings = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
+    if (/^GIT binary patch$/.test(line)) {
+      return respondDeny(BANNER + ' Fail-Closed：不允許透過 binary patch 繞過內容密鑰掃描。');
+    }
     const header = line.match(/^\*\*\*\s+(?:(?:Add|Update|Delete)\s+File|Move to(?: File)?):\s*(.+)$/i);
     const rename = line.match(/^(?:rename|copy) (?:from|to) (.+)$/);
+    const diffGit = line.match(/^diff --git (?:"a\/([^"]+)"|a\/(\S+)) (?:"b\/([^"]+)"|b\/(\S+))$/);
     const paths = [];
+    let plusHunkLine = null;
     if (header || rename) {
       paths.push((header || rename)[1].trim());
+    } else if (diffGit) {
+      paths.push(diffGit[1] || diffGit[2], diffGit[3] || diffGit[4]);
     } else if (line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
-      // A unified header is a pair. An added line beginning with "++" is still content.
-      for (const entry of [line, lines[++i]]) {
+      // A unified header is a pair, but inside a hunk a removed line starting with
+      // "--- " can immediately precede an added line starting with "+++ ".
+      const plusLine = lines[++i];
+      plusHunkLine = plusLine;
+      for (const entry of [line, plusLine]) {
         const name = entry.slice(4).split('\t', 1)[0].trim().replace(/^"|"$/g, '');
         if (name !== '/dev/null') paths.push(name.replace(/^[ab]\//, ''));
       }
@@ -1969,6 +2258,13 @@ function handleApplyPatch(args, baseDir) {
         if (blocked) return respondDeny(blocked);
         currentFile = target;
         gitConfig ||= isGitConfigFile(target, baseDir);
+      }
+      if (plusHunkLine !== null) {
+        if (gitConfig && /hookspath/i.test(plusHunkLine)) {
+          return respondDeny(BANNER + ' 自我保護：禁止 patch 竄改 Git core.hooksPath。');
+        }
+        findings.push(...scanSecretsInText(plusHunkLine.slice(1), currentFile || '(patch)'));
+        if (findings.length >= 6) break;
       }
       continue;
     }

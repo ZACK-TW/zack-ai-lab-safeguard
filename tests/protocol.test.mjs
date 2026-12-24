@@ -26,6 +26,22 @@ test('unified diffs inspect both paths, timestamps, renames and actual added lin
   assert.equal(patch('diff --git a/a b/.env\nrename from a\nrename to .env'), 'deny');
   assert.equal(patch('--- a/ok\n+++ b/ok\n@@ -1 +1 @@\n-x\n+++ ' + synthetic), 'deny');
   assert.equal(patch('--- a/ok\n+++ b/ok\n@@ -1 +1 @@\n-x\n+++ fine'), 'allow');
+  assert.equal(patch('--- a/ok\n+++ b/ok\n@@ -1 +1 @@\n--- old\n+++ ' + synthetic), 'deny');
+  assert.equal(patch('diff --git a/.env b/.env\nGIT binary patch\nliteral 0'), 'deny');
+  assert.equal(patch('diff --git a/bin.dat b/bin.dat\nGIT binary patch\nliteral 0'), 'deny');
+});
+
+test('MultiEdit and Antigravity Edits cannot alter hooksPath in git config', () => {
+  assert.equal(decision({
+    tool_name: 'MultiEdit',
+    tool_input: { file_path: '.gitconfig', edits: [{ old_string: 'hooksPath = /a', new_string: '' }] },
+  }), 'deny');
+  assert.equal(decision({
+    toolCall: {
+      name: 'edit_file',
+      args: { Path: '.gitconfig', Edits: [{ Target: 'hooksPath = /a', Replacement: '' }] },
+    },
+  }), 'deny');
 });
 
 test('Grok internal names reach the same check as the public aliases', () => {

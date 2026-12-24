@@ -66,5 +66,56 @@ test('Git option parsing distinguishes messages, settings reads and changes', (t
     'git config set core.hooksPath hooks', 'git config --unset core.hooksPath',
     'git commit -nm notes', 'git commit -F .env', 'git commit -m "' + synthetic + '"',
     'git -c core.hooksPath=other commit -m clean',
-  ]) assert.equal(shell(dir, command), 'deny');
+    'git -c core.hooksPath=/dev/null status',
+    'git --git-dir .git commit --no-verify -m x',
+    'git --work-tree . commit --no-verify -m x',
+    'git --config-env=core.hooksPath=X commit -m x',
+    "GIT_CONFIG_PARAMETERS=\"'core.hooksPath=/dev/null'\" git commit -m x",
+    'GIT_CONFIG_GLOBAL=/dev/null git commit -m x',
+    'git commit --no-ver -m x',
+    'git push --no-ver',
+    'git commit -F missing-message-file.txt',
+  ]) assert.equal(shell(dir, command), 'deny', command);
+});
+
+test('wrapper unwrapping, glob obfuscation, inline self-protection and search refinements', (t) => {
+  const dir = fixture(t);
+  fs.writeFileSync(path.join(dir, '.env'), 'KEY=1');
+  for (const command of [
+    'FOO=1 git commit --no-verify -m x',
+    'env NODE_ENV=prod git push --no-verify',
+    'env FOO=1',
+    'env bash -c "cat .env"',
+    'command rm ~/.claude/settings.json',
+    'LANG=C grep -r TOKEN .',
+    'grep -r --include="*.env" TOKEN .',
+    'Clear-Content ~/.claude/settings.json',
+    'ln -sf /dev/null ~/.claude/settings.json',
+    'dd if=/dev/null of=.claude/settings.json',
+    'rm -rf .claude/hooks',
+    'rm -rf .git/hooks',
+    'rm -rf ~/.zack-ai-lab-safeguard',
+    'Set-Content -Path:~/.claude/settings.json "{}"',
+    'node -e "require(\'fs\').writeFileSync(\'.claude/settings.json\', \'{}\')"',
+    'Get-Content -LiteralPath:.env',
+    'cat .?nv',
+    'cat .??v',
+    'cat .[a-z]nv',
+    'cat [.-/]env',
+    'cat id_rs?',
+    'cat id_ed2551?',
+    'Get-ChildItem -Force | Get-Content',
+  ]) assert.equal(shell(dir, command), 'deny', command);
+
+  for (const command of [
+    'env NODE_ENV=production npm run build',
+    'grep -r --include="*.ts" TOKEN .',
+    'node -e "console.log(require(\'fs\').readFileSync(\'.claude/settings.json\', \'utf8\'))"',
+    'cat .eslintrc*',
+  ]) assert.equal(shell(dir, command), 'allow', command);
+
+  const grep = (input) => decision({ cwd: dir, tool_name: 'Grep', tool_input: { pattern: 'TOKEN', ...input } });
+  assert.equal(grep({ glob: '*.ps1' }), 'allow');
+  assert.equal(grep({ type: 'ts' }), 'allow');
+  assert.equal(grep({ type: 'json' }), 'deny');
 });
