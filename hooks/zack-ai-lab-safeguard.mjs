@@ -11,7 +11,7 @@
  * - Fail-closed error handling (parse error / exception / git failure -> deny)
  */
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -35,7 +35,7 @@ const TOOL_KINDS = new Map(Object.entries(TOOL_GROUPS).flatMap(([kind, tools]) =
 const SECRET_PATTERNS = [
   {
     name: 'Private Key Block',
-    regex: /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----/g,
+    regex: /-----BEGIN (?:(?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----/g,
   },
   {
     name: 'n8n API Key',
@@ -83,7 +83,8 @@ const SECRET_PATTERNS = [
   },
   {
     name: 'Database URI with Embedded Password',
-    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^:\s/"']+:[^@\s/"']{8,}@[^\s/"']+/gi,
+    regex: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?):\/\/[^:\s/"'@]*:([^@\s/"']+)@[^\s/"']+/gi,
+    valueGroup: 1,
   },
   {
     name: 'Authorization Bearer Token',
@@ -181,17 +182,18 @@ const SECRET_PATTERNS = [
   },
   {
     name: 'Hardcoded Secret Assignment',
-    regex: /["']?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|XAI_API_KEY|FIREBASE_TOKEN|TELA_REMOTE_TOKEN|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_ACCESS_TOKEN|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|GH_TOKEN|CLOUDFLARE_API_TOKEN|CF_API_TOKEN|CLOUDFLARE_API_KEY|VERCEL_TOKEN|DISCORD_BOT_TOKEN|NOTION_TOKEN|NOTION_API_KEY|RESEND_API_KEY|PRIVATE_KEY|API_SECRET|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN)["']?\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})["']?/g,
+    regex: /["']?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|XAI_API_KEY|FIREBASE_TOKEN|TELA_REMOTE_TOKEN|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_ACCESS_TOKEN|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|GH_TOKEN|CLOUDFLARE_API_TOKEN|CF_API_TOKEN|CLOUDFLARE_API_KEY|VERCEL_TOKEN|DISCORD_BOT_TOKEN|NOTION_TOKEN|NOTION_API_KEY|RESEND_API_KEY|PRIVATE_KEY|API_SECRET|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN|API_KEY|CLIENT_SECRET|DATABASE_PASSWORD)["']?\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})["']?/gi,
     valueGroup: 1,
     requireEntropy: true,
     minLength: 20,
   },
 ];
 
+// Match explicit example values, not arbitrary substrings in provider tokens,
+// database usernames or host names.
 const PLACEHOLDER_REGEX =
-  /(example|sample|placeholder|your[_-]|changeme|replace[_-]?me|dummy|fake|test[_-]?key|xxxx|00000000|process\.env|os\.environ|\$env:|<[^>]+>|\$\{[^}]+\})/i;
-
-const ENV_REF_REGEX = /(?:process\.env|os\.environ|\$env:|<[^>]+>|\$\{[^}]+\})/i;
+  /^(?:(?:example|sample|placeholder|your|changeme|replace[_-]?me|dummy|fake|test[_-]?key)(?:[_-]|$)|x{4,}$|0{8,}$)/i;
+const ENV_REF_REGEX = /^(?:process\.env\b|os\.environ\b|\$env:|<[^>]+>$|\$\{[^}]+\}$)/i;
 
 let activeProtocol = 'antigravity';
 let activeToolName = 'unknown';
@@ -318,7 +320,7 @@ function isSecretBasename(lower, allowGlobs) {
   if (/^service[-_]?account.*\.json$/i.test(lower)) return true;
   if (/^client_secret.*\.json$/i.test(lower)) return true;
   if (lower === 'mcp_oauth_tokens.json' || lower === 'credentials.json') return true;
-  if (lower === '.netrc' || lower === '.pypirc') return true;
+  if (['.netrc', '.pypirc', '.git-credentials'].includes(lower)) return true;
 
   return false;
 }
@@ -370,6 +372,7 @@ function isSecretFilePath(rawPath, { allowGlobs = true } = {}) {
 
   // Variant 1: standard path normalization (handles Windows paths like C:\proj\.env)
   const norm1 = trimmed.replace(/^["'`]+|["'`]+$/g, '').replace(/\\/g, '/');
+  if (/(?:^|\/)\.aws\/credentials$/i.test(norm1)) return true;
   if (isSecretBasename(path.posix.basename(norm1).toLowerCase(), allowGlobs)) {
     return true;
   }
@@ -526,6 +529,12 @@ function decodeBase64UrlJson(seg) {
   }
 }
 
+function countLines(text, end) {
+  let count = 0;
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) count++;
+  return count;
+}
+
 function scanJwtAndBase64Secrets(text, fileLabel, findings, seen) {
   // 1. JWT detection with payload classification (n8n, LINE, Supabase, generic JWT)
   const jwtRegex = /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{16,}\b/g;
@@ -539,7 +548,8 @@ function scanJwtAndBase64Secrets(text, fileLabel, findings, seen) {
     if (!header || !payload) continue;
 
     // Ignore the canonical jwt.io documentation example
-    if (payload.sub === '1234567890' && payload.name === 'John Doe') continue;
+    if (payload.sub === '1234567890' && payload.name === 'John Doe' && payload.iat === 1516239022 &&
+        Object.keys(payload).length === 3 && parts[2] === 'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c') continue;
 
     let ruleName = null;
     const iss = String(payload.iss || '').toLowerCase();
@@ -562,7 +572,7 @@ function scanJwtAndBase64Secrets(text, fileLabel, findings, seen) {
       const key = ruleName;
       if (!seen.has(key)) {
         seen.add(key);
-        findings.push({ rule: ruleName, preview: '[REDACTED]', file: fileLabel || '(inline)' });
+        findings.push({ rule: ruleName, preview: '[REDACTED]', file: fileLabel || '(inline)', line: 1 + countLines(text, m.index) });
       }
       if (findings.length >= 6) return;
     }
@@ -586,7 +596,7 @@ function scanJwtAndBase64Secrets(text, fileLabel, findings, seen) {
     const key = ruleName;
     if (!seen.has(key)) {
       seen.add(key);
-      findings.push({ rule: ruleName, preview: '[REDACTED]', file: fileLabel || '(inline)' });
+      findings.push({ rule: ruleName, preview: '[REDACTED]', file: fileLabel || '(inline)', line: 1 + countLines(withoutDataUris, m.index) });
     }
     if (findings.length >= 6) return;
   }
@@ -605,7 +615,7 @@ function scanSecretsInText(text, fileLabel = '') {
       const fullMatch = match[0];
       const candidate = rule.valueGroup ? match[rule.valueGroup] : fullMatch;
       if (!candidate) continue;
-      if (PLACEHOLDER_REGEX.test(candidate) || ENV_REF_REGEX.test(fullMatch)) continue;
+      if (PLACEHOLDER_REGEX.test(candidate) || ENV_REF_REGEX.test(candidate)) continue;
       if (rule.requireEntropy && !hasLikelySecretEntropy(candidate, rule.minLength || 20)) continue;
 
       const key = rule.name;
@@ -615,6 +625,7 @@ function scanSecretsInText(text, fileLabel = '') {
           rule: rule.name,
           preview: '[REDACTED]',
           file: fileLabel || '(inline)',
+          line: 1 + countLines(text, match.index),
         });
       }
       if (findings.length >= 6) return findings;
@@ -865,6 +876,7 @@ class ContentScanner {
     this.head = Buffer.alloc(0);
     this.tail = '';
     this.findings = [];
+    this.lineOffset = 0;
     this.binary = false;
   }
 
@@ -886,10 +898,12 @@ class ContentScanner {
     }
     const text = this.tail + this.decoder.decode(chunk, { stream: !end });
     for (const hit of scanSecretsInText(text, this.file)) {
+      hit.line += this.lineOffset;
       if (!this.findings.some((f) => f.rule === hit.rule)) this.findings.push(hit);
       if (this.findings.length >= 6) break;
     }
     this.tail = text.slice(-8192);
+    this.lineOffset += countLines(text, text.length - this.tail.length);
   }
 
   finish() {
@@ -1015,7 +1029,7 @@ async function inspectChangeSet(dir, gitArgs, action) {
 }
 
 function formatFindings(findings) {
-  return findings.map((f) => `- ${f.file}: ${f.rule} (${f.preview})`).join('\n');
+  return findings.map((f) => `- ${f.file}:${f.line}: ${f.rule} (${f.preview})`).join('\n');
 }
 
 function splitPipeParts(seg) {
@@ -2039,97 +2053,139 @@ async function runNativeGit(tool) {
   }
 }
 
+function displayPath(file) {
+  if (scanSecretsInText(file).length) return '[REDACTED PATH]';
+  return file.replace(/[\x00-\x1f\x7f]/g, '?');
+}
+
 function runStandaloneScan() {
   const args = process.argv.slice(2);
   const jsonMode = args.includes('--json');
-  const scanIdx = args.indexOf('--scan');
-  const targetArg = args[scanIdx + 1] && !args[scanIdx + 1].startsWith('--') ? args[scanIdx + 1] : '.';
-  const rootDir = path.resolve(targetArg);
-
-  if (!fs.existsSync(rootDir)) {
-    process.stderr.write(`[ERROR] 掃描路徑不存在：${rootDir}\n`);
-    process.exit(1);
+  const respectIgnore = args.includes('--respect-gitignore');
+  const targets = args.filter((arg) => !arg.startsWith('--'));
+  const rootDir = path.resolve(targets[0] || '.');
+  const result = {
+    version: SAFEGUARD_VERSION, rootDir: displayPath(rootDir), complete: true, filesScanned: 0,
+    sensitiveFiles: [], findings: [], errors: [],
+    skipped: { binary: 0, symlinks: 0, ignored: 0, directories: 0, special: 0 },
+  };
+  function error(file, code) {
+    result.errors.push({ file: displayPath(file), code: code || 'READ_FAILED' });
+    result.complete = false;
   }
 
-  let filesScanned = 0;
-  const sensitiveFiles = [];
-  const findings = [];
-  const inGit = Boolean(workTreeRoot(rootDir));
+  function scan() {
+    if (targets.length > 1 || args.some((arg) => arg.startsWith('--') &&
+        !['--scan', '--json', '--respect-gitignore'].includes(arg))) return error('.', 'INVALID_ARGUMENT');
+    if (!fs.lstatSync(rootDir).isDirectory()) return error('.', 'NOT_DIRECTORY');
+    const inGit = Boolean(workTreeRoot(rootDir));
+    if (!inGit && (respectIgnore || fs.existsSync(path.join(rootDir, '.git')))) return error('.', 'GIT_UNAVAILABLE');
 
-  function isGitIgnored(relPath) {
-    if (!inGit) return false;
-    try {
-      execFileSync('git', ['check-ignore', '-q', '--', relPath], {
-        cwd: rootDir,
-        stdio: 'ignore',
-        windowsHide: true,
+    // ls-files keeps tracked files even if a later ignore rule matches them.
+    let selected;
+    const selectedDirs = new Set();
+    if (respectIgnore) {
+      const names = runGit(rootDir, ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', '.']);
+      if (names === null) return error('.', 'GIT_LIST_FAILED');
+      selected = new Set(names.split('\0').map((file) => path.normalize(file)));
+      for (const file of selected) {
+        let parent = path.dirname(file);
+        while (parent !== '.' && !selectedDirs.has(parent)) {
+          selectedDirs.add(parent);
+          parent = path.dirname(parent);
+        }
+      }
+    }
+
+    const sensitive = [];
+    const queue = [rootDir];
+    while (queue.length) {
+      const dir = queue.pop();
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch (err) {
+        error(path.relative(rootDir, dir) || '.', err.code);
+        continue;
+      }
+      for (const ent of entries) {
+        if (ent.name === '.git' || ent.name === 'node_modules') {
+          result.skipped.directories++;
+          continue;
+        }
+        const full = path.join(dir, ent.name);
+        const rel = path.relative(rootDir, full);
+        if (ent.isDirectory()) {
+          if (selected && !selectedDirs.has(rel)) result.skipped.directories++;
+          else queue.push(full);
+          continue;
+        }
+        if (selected && !selected.has(rel)) {
+          result.skipped.ignored++;
+          continue;
+        }
+        if (isSecretFilePath(rel, { allowGlobs: false })) sensitive.push(rel);
+        if (ent.isSymbolicLink()) {
+          result.skipped.symlinks++;
+          continue;
+        }
+        if (!ent.isFile()) {
+          result.skipped.special++;
+          continue;
+        }
+        try {
+          const scanner = scanRegularFile(full, rel);
+          if (scanner.binary) {
+            result.skipped.binary++;
+            continue;
+          }
+          result.filesScanned++;
+          for (const finding of scanner.findings) {
+            result.findings.push({ ...finding, file: displayPath(rel) });
+          }
+        } catch (err) {
+          error(rel, err.code);
+        }
+      }
+    }
+    // Check candidate names in one Git process. Default scans still inspect
+    // ignored file contents, as in v3.1, without flagging an ignored name alone.
+    const ignored = new Set();
+    if (inGit && !respectIgnore && sensitive.length) {
+      const input = sensitive.join('\0') + '\0';
+      const check = spawnSync('git', [...GIT_ARGS, 'check-ignore', '--stdin', '-z'], {
+        cwd: rootDir, env: GIT_ENV, input, encoding: 'utf8', windowsHide: true,
+        maxBuffer: Math.max(1024 * 1024, Buffer.byteLength(input) + 1),
       });
-      return true;
-    } catch {
-      return false;
+      if (check.status === 0) {
+        for (const file of check.stdout.split('\0')) ignored.add(path.normalize(file));
+      } else if (check.status !== 1) error('.', 'GIT_IGNORE_FAILED');
     }
+    result.sensitiveFiles = sensitive.filter((file) => !ignored.has(file)).map(displayPath);
   }
 
-  function walk(dir) {
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (ent.name === '.git' || ent.name === 'node_modules') continue;
-      const full = path.join(dir, ent.name);
-      const rel = path.relative(rootDir, full);
-      if (ent.isDirectory()) {
-        walk(full);
-        continue;
-      }
-      if (!ent.isFile()) continue;
-      if (isSecretFilePath(rel, { allowGlobs: false }) && !isGitIgnored(rel)) {
-        sensitiveFiles.push(rel);
-      }
-      let stat;
-      try {
-        stat = fs.statSync(full);
-      } catch {
-        continue;
-      }
-      if (stat.size === 0 || stat.size > 2 * 1024 * 1024) continue;
-      let buf;
-      try {
-        buf = fs.readFileSync(full);
-      } catch {
-        continue;
-      }
-      if (buf.subarray(0, Math.min(buf.length, 4096)).includes(0)) continue;
-      filesScanned++;
-      const hits = scanSecretsInText(buf.toString('utf8'), rel);
-      findings.push(...hits);
-    }
+  try {
+    scan();
+  } catch (err) {
+    error('.', err.code);
   }
-
-  walk(rootDir);
-
-  const clean = sensitiveFiles.length === 0 && findings.length === 0;
+  const detected = result.sensitiveFiles.length || result.findings.length;
+  process.exitCode = !result.complete ? 2 : detected ? 1 : 0;
   if (jsonMode) {
-    process.stdout.write(
-      JSON.stringify({ version: SAFEGUARD_VERSION, rootDir, filesScanned, sensitiveFiles, findings }, null, 2) + '\n'
-    );
-  } else {
-    console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION} 掃描完成：${rootDir}`);
-    console.log(`已掃描文字檔案：${filesScanned}`);
-    if (clean) {
-      console.log('[OK] 未發現未忽略的敏感檔案或硬編碼密鑰。');
-    } else {
-      if (sensitiveFiles.length > 0) {
-        console.log('\n[SENSITIVE FILES]（未受 .gitignore 忽略）：');
-        for (const sf of sensitiveFiles) console.log(`  - ${sf}`);
-      }
-      if (findings.length > 0) {
-        console.log('\n[SECRET FINDINGS]：');
-        console.log(formatFindings(findings));
-      }
-    }
+    process.stdout.write(JSON.stringify(result, null, 2) + '\n');
+    return;
   }
-  process.exit(clean ? 0 : 1);
+  console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION} 掃描${result.complete ? '完成' : '未完成'}：${result.rootDir}`);
+  const { binary, symlinks, ignored, directories, special } = result.skipped;
+  console.log(`已掃描 ${result.filesScanned} 個文字檔，略過 ${binary} 個二進位檔、${symlinks} 個連結、${ignored} 個忽略檔、${directories} 個排除目錄和 ${special} 個特殊檔。`);
+  if (!process.exitCode) console.log('[OK] 掃描範圍內未發現敏感檔名或疑似硬編碼密鑰。');
+  for (const file of result.sensitiveFiles) console.log(`[SENSITIVE FILE] ${file}`);
+  if (result.findings.length) console.log(formatFindings(result.findings));
+  for (const { file, code } of result.errors) console.error(`[ERROR] ${file} (${code})`);
 }
 
 async function main() {
+  if (process.argv.includes('--scan')) return runStandaloneScan();
   if (process.argv.includes('--version') || process.argv.includes('-v')) {
     console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION}`);
     process.exit(0);
@@ -2139,9 +2195,6 @@ async function main() {
   }
   if (process.argv.includes('--git-pre-push')) {
     return runNativeGit('pre-push');
-  }
-  if (process.argv.includes('--scan')) {
-    return runStandaloneScan();
   }
 
   let raw;
