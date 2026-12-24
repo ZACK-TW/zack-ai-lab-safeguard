@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import './isolate.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1897,7 +1898,7 @@ try {
 
   console.log(`\nConfig Dir: ${configDir}`);
   console.log(`Summary: ${passed}/${total} passed`);
-  if (passed !== total) process.exit(1);
+  if (passed !== total) process.exitCode = 1;
 } finally {
   fs.rmSync(tmpRepo, { recursive: true, force: true });
   fs.rmSync(tmpSpaceHome, { recursive: true, force: true });

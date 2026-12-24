@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch",
+        "matcher": "^(Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|run_terminal_cmd|read_file|write_file|edit_file|search_replace|patch|apply_patch)$",
         "hooks": [
           {
             "type": "command",

@@ -33,7 +33,7 @@ const CODEX_MATCHER =
   '^(Bash|PowerShell|pwsh|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|patch|read_file|view_file|write_file|edit_file|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|grep_search|find_by_name)$';
 const CLAUDE_MATCHER = 'Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob';
 const GROK_MATCHER =
-  'Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch';
+  '^(Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|run_terminal_cmd|read_file|write_file|edit_file|search_replace|patch|apply_patch)$';
 
 function toPosix(p) {
   return p.replace(/\\/g, '/');
@@ -175,7 +175,7 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
       mergeStandardHooks(dstJson, {
         matcher: CODEX_MATCHER,
         command: `node "${toPosix(dstScript)}" --platform=codex`,
-        timeoutKey: 'timeout_sec',
+        timeoutKey: 'timeout',
         timeoutVal: 15,
         statusMessage: `安全門禁 ${SAFEGUARD_VERSION} 檢查中...`,
       });
@@ -254,7 +254,7 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
       mergeStandardHooks(dstJson, {
         matcher: CODEX_MATCHER,
         command: 'node .codex/hooks/zack-ai-lab-safeguard.mjs --platform=codex',
-        timeoutKey: 'timeout_sec',
+        timeoutKey: 'timeout',
         timeoutVal: 15,
         statusMessage: `安全門禁 ${SAFEGUARD_VERSION} 檢查中...`,
       });
@@ -507,12 +507,18 @@ function printAudit(homeDirOverride, limit = 20) {
     .filter(Boolean);
   const slice = lines.slice(-Math.max(1, limit));
   console.log(`總紀錄數：${lines.length}（顯示最近 ${slice.length} 筆）\n`);
+  const reasons = new Set(['invalid-input-or-check-failed', 'hook-protection', 'secret-detected',
+    'environment-access', 'sensitive-file-or-command']);
   for (const line of slice) {
     try {
       const e = JSON.parse(line);
-      console.log(`${e.ts} | ${String(e.protocol).padEnd(11)} | ${String(e.tool).padEnd(14)} | ${e.reason}`);
+      const ts = new Date(e.ts).toISOString();
+      const protocol = ['antigravity', 'standard', 'git-native'].includes(e.protocol) ? e.protocol : 'unknown';
+      const tool = typeof e.tool === 'string' && /^[a-z_-]{1,28}$/.test(e.tool) ? e.tool : 'unknown';
+      const reason = reasons.has(e.reason) ? e.reason : '[redacted]';
+      console.log(`${ts} | ${protocol.padEnd(11)} | ${tool.padEnd(14)} | ${reason}`);
     } catch {
-      console.log(line);
+      console.log('[WARN] 已略過格式不符的稽核紀錄。');
     }
   }
 }

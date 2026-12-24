@@ -12,7 +12,7 @@
     "url": "https://github.com/ZACK-TW/zack-ai-lab-safeguard.git"
   },
   "scripts": {
-    "test": "node tests/verify-safeguard.mjs",
+    "test": "node tests/verify-safeguard.mjs && node --test",
     "scan": "node hooks/zack-ai-lab-safeguard.mjs --scan .",
     "status": "node scripts/install.mjs --status",
     "audit": "node scripts/install.mjs --audit",

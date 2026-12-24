@@ -7,7 +7,7 @@
           {
             "type": "command",
             "command": "node .codex/hooks/zack-ai-lab-safeguard.mjs --platform=codex",
-            "timeout_sec": 15,
+            "timeout": 15,
             "statusMessage": "安全門禁 v3.1 檢查中..."
           }
         ]
