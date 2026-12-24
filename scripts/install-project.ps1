@@ -8,7 +8,7 @@
 .PARAMETER AddGitignore
   自動補上或附加 .env 與密鑰隔離規則至目標專案 .gitignore
 .PARAMETER AddGitHook
-  安裝原生 .git/hooks/pre-commit（獨立於 AI 工具外的終端硬防線）
+  安裝原生 Git pre-commit 與 pre-push
 #>
 [CmdletBinding()]
 param(
@@ -26,7 +26,7 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     throw '找不到 node，請先安裝 Node.js 18+ 再執行安裝。'
 }
 
-$ResolvedRepo = (Resolve-Path -Path $TargetRepo).Path
+$ResolvedRepo = (Resolve-Path -LiteralPath $TargetRepo).Path
 $Installer = Join-Path $PSScriptRoot 'install.mjs'
 $ArgsList = @($Installer, '--project', $ResolvedRepo, "--platforms=$($Platforms -join ',')")
 if ($AddGitignore) {

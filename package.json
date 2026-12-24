@@ -4,6 +4,19 @@
   "description": "Zero-dependency security gate for Antigravity, Claude Code, Codex CLI, Grok Build, and native Git (pre-commit + pre-push).",
   "type": "module",
   "license": "Apache-2.0",
+  "files": [
+    "README.en.md",
+    "CHANGELOG.md",
+    "hooks.json",
+    "hooks/*.mjs",
+    "scripts/*.mjs",
+    "scripts/*.ps1",
+    "templates/.env.example",
+    "templates/.gitignore",
+    "templates/*.json",
+    "templates/git-*",
+    "tests/*.mjs"
+  ],
   "engines": {
     "node": ">=18.0.0"
   },

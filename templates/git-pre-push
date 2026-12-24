@@ -2,7 +2,7 @@
 # zack-ai-lab-safeguard v3.1 — Native Git pre-push hard gate (Fail-Closed + Hook Chaining)
 # Runs independently of Antigravity / Claude Code / Codex / Grok Build.
 
-SCRIPT_PATH="__SAFEGUARD_SCRIPT_PATH__"
+SCRIPT_PATH="$(dirname "$0")/zack-ai-lab-safeguard.mjs"
 HOOK_SCOPE="__SAFEGUARD_HOOK_SCOPE__"
 
 if ! command -v node >/dev/null 2>&1; then
@@ -15,55 +15,26 @@ if [ ! -f "$SCRIPT_PATH" ]; then
   exit 1
 fi
 
-# Capture stdin once so both safeguard and any chained pre-push hook receive it
-PUSH_STDIN="$(cat)"
-
-if [ -n "$PUSH_STDIN" ]; then
-  printf '%s\n' "$PUSH_STDIN" | node "$SCRIPT_PATH" --git-pre-push
-else
-  node "$SCRIPT_PATH" --git-pre-push < /dev/null
-fi
-STATUS=$?
-if [ "$STATUS" -ne 0 ]; then
-  exit "$STATUS"
-fi
-
-run_chained_pre_push() {
-  TARGET_HOOK="$1"
-  shift
+# Git supplies one newline-terminated record per ref update.
+PUSH_STDIN="$(cat)" || exit 1
+send_updates() {
   if [ -n "$PUSH_STDIN" ]; then
-    if [ -x "$TARGET_HOOK" ]; then
-      printf '%s\n' "$PUSH_STDIN" | "$TARGET_HOOK" "$@"
-    else
-      printf '%s\n' "$PUSH_STDIN" | sh "$TARGET_HOOK" "$@"
-    fi
-  else
-    if [ -x "$TARGET_HOOK" ]; then
-      "$TARGET_HOOK" "$@" < /dev/null
-    else
-      sh "$TARGET_HOOK" "$@" < /dev/null
-    fi
+    printf '%s\n' "$PUSH_STDIN"
   fi
-  return $?
 }
+send_updates | node "$SCRIPT_PATH" --git-pre-push || exit $?
 
-# 1. Sibling backup hook created by `install.mjs --project --git-hook`
-BACKUP_HOOK="$0.pre-safeguard"
-if [ -f "$BACKUP_HOOK" ]; then
-  run_chained_pre_push "$BACKUP_HOOK" "$@"
-  exit $?
+# The project shim chains its own backup. If both scopes are installed, invoking
+# the local shim preserves that backup without running it twice.
+TARGET_HOOK=""
+if [ "$HOOK_SCOPE" = "project" ]; then
+  TARGET_HOOK="$0.pre-safeguard"
+elif [ "$HOOK_SCOPE" = "global" ]; then
+  GIT_COMMON_DIR="$(git rev-parse --git-common-dir)" || exit 1
+  TARGET_HOOK="${GIT_COMMON_DIR}/hooks/pre-push"
 fi
 
-# 2. When installed globally via core.hooksPath, also run the repo's local .git/hooks/pre-push
-if [ "$HOOK_SCOPE" = "global" ]; then
-  GIT_COMMON_DIR="$(git rev-parse --git-common-dir 2>/dev/null || true)"
-  LOCAL_HOOK="${GIT_COMMON_DIR}/hooks/pre-push"
-  if [ -n "$GIT_COMMON_DIR" ] && [ -f "$LOCAL_HOOK" ]; then
-    if ! grep -q "zack-ai-lab-safeguard" "$LOCAL_HOOK" 2>/dev/null; then
-      run_chained_pre_push "$LOCAL_HOOK" "$@"
-      exit $?
-    fi
-  fi
+if [ -f "$TARGET_HOOK" ] && [ -x "$TARGET_HOOK" ] && ! [ "$TARGET_HOOK" -ef "$0" ]; then
+  send_updates | "$TARGET_HOOK" "$@" || exit $?
 fi
-
 exit 0

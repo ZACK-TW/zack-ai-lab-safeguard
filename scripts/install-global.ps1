@@ -4,7 +4,7 @@
 .PARAMETER Platforms
   要安裝的 AI 平台清單，可選：antigravity, claude, codex, grok（預設全部安裝）
 .PARAMETER AddGitGlobalHook
-  同時安裝本機全域原生 Git pre-commit hook（設定 git config --global core.hooksPath）
+  同時安裝全域 Git pre-commit 與 pre-push（設定 git config --global core.hooksPath）
 #>
 [CmdletBinding()]
 param(

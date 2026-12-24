@@ -2,11 +2,11 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob",
+        "matcher": "^(Bash|PowerShell|pwsh|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob)$",
         "hooks": [
           {
             "type": "command",
-            "command": "node .claude/hooks/zack-ai-lab-safeguard.mjs --platform=claude",
+            "command": "node \"${CLAUDE_PROJECT_DIR}/.claude/hooks/zack-ai-lab-safeguard.mjs\" --platform=claude",
             "timeout": 15
           }
         ]

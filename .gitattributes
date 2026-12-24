@@ -1,0 +1,6 @@
+# Keep executable templates and installed-file checksums consistent across checkouts.
+*.mjs text eol=lf
+*.json text eol=lf
+templates/git-* text eol=lf
+templates/.gitignore text eol=lf
+templates/.env.example text eol=lf

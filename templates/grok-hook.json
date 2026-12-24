@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .grok/hooks/zack-ai-lab-safeguard.mjs --platform=grok",
+            "command": "node \"$GROK_WORKSPACE_ROOT/.grok/hooks/zack-ai-lab-safeguard.mjs\" --platform=grok",
             "timeout": 15
           }
         ]

@@ -25,6 +25,10 @@ service_account*.json
 client_secret*.json
 credentials.json
 mcp_oauth_tokens.json
+.netrc
+.pypirc
+.aws/credentials
+.git-credentials
 
 # Dependencies & build caches
 node_modules/

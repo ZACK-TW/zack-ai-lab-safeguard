@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node .codex/hooks/zack-ai-lab-safeguard.mjs --platform=codex",
+            "command": "node \"$(git rev-parse --show-toplevel)/.codex/hooks/zack-ai-lab-safeguard.mjs\" --platform=codex",
             "timeout": 15,
             "statusMessage": "安全門禁 v3.1 檢查中..."
           }
