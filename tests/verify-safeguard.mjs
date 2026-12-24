@@ -120,6 +120,12 @@ const fakeLineLongToken =
 const mockLineSecretHex = ['a1b2c3d4', 'e5f67890', '12345678', '90abcdef'].join('');
 const mockNotifyVal = ['AbCdEfGh', 'IjKlMnOp', 'QrStUvWx', 'Yz012345', '6789abcdefg'].join('');
 const mockBearerVal = ['AbCdEf01', '23456789', 'ZyXwVuTs', 'RqPoNmLk', '9876543210'].join('');
+const fakeGroqKey = ['gsk_', 'AbCdEfGhIjKlMnOpQrStUvWx', 'Yz0123456789AbCdEfGhIjKl', 'MnOp'].join('');
+const fakePerplexityKey = ['pplx-', 'AbCdEfGhIjKlMnOpQrStUvWx', 'Yz0123456789AbCdEfGh'].join('');
+const fakeNotionToken = ['ntn_', '1234567890AbCdEfGhIjKlMn', 'OpQrStUvWxYz0123456789'].join('');
+const fakeSendGridKey = ['SG.', 'AbCdEfGhIjKlMnOpQrStUv', '.', '0123456789AbCdEfGhIjKlMnOpQrStUv'].join('');
+const fakeNpmToken = ['npm_', '1234567890abcdefghij', 'klmnopqrstuvwxyz0123'].slice(0, 3).join('').slice(0, 40);
+const fakeSupabaseToken = ['sbp_', '0123456789abcdef', '0123456789abcdef', '01234567'].join('');
 const fakeDataUriPng = 'data:image/png;base64,' + 'iVBORw0KGgoAAAANSUhEUg+/'.repeat(10) + '==';
 
 const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-ai-lab-safeguard-test-'));
@@ -462,6 +468,54 @@ try {
       },
     },
     {
+      name: '[Secrets] Groq API Key (gsk_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'ai.js', Content: `const g = "${fakeGroqKey}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Perplexity API Key (pplx-...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'ai.js', Content: `const p = "${fakePerplexityKey}";` } },
+      },
+    },
+    {
+      name: '[Secrets] Notion Token (ntn_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'notion.js', Content: `const n = "${fakeNotionToken}";` } },
+      },
+    },
+    {
+      name: '[Secrets] SendGrid API Key (SG....) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'mail.js', Content: `const sg = "${fakeSendGridKey}";` } },
+      },
+    },
+    {
+      name: '[Secrets] npm Access Token (npm_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'npmrc.txt', Content: `//registry.npmjs.org/:_authToken=${fakeNpmToken}` } },
+      },
+    },
+    {
+      name: '[Secrets] Supabase Access Token (sbp_...) -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'write_file', args: { Path: 'supa.js', Content: `const s = "${fakeSupabaseToken}";` } },
+      },
+    },
+    {
       name: '[Secrets] self-scan of zack-ai-lab-safeguard.mjs (no filename bypass) -> allow',
       protocol: 'antigravity',
       expect: 'allow',
@@ -574,6 +628,146 @@ try {
       protocol: 'antigravity',
       expect: 'deny',
       payload: { toolCall: { name: 'run_command', args: { CommandLine: 'cmd /c "type .env"' } }, cwd: tmpRepo },
+    },
+    {
+      name: '[QuoteSplit] git commit -m "docs: update; env | grep note" -> allow (no false positive)',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'git commit -m "docs: update; env | grep note"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[QuoteSplit] bash -c "cd . ; cat .env" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'bash -c "cd . ; cat .env"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[QuoteSplit] bash -c "cat \\".env\\"" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'bash -c "cat \\".env\\""' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: "[Round2] ANSI-C cat $'\\x2e\\x65\\x6e\\x76' -> deny",
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: "cat $'\\x2e\\x65\\x6e\\x76'" } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] brace expansion cat {.env,README.md} -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'cat {.env,README.md}' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] Grep glob "*.{env,json}" -> deny',
+      protocol: 'standard',
+      expect: 'deny',
+      payload: {
+        hook_event_name: 'PreToolUse',
+        tool_name: 'Grep',
+        tool_input: { pattern: 'KEY', glob: '*.{env,json}' },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] brace expansion cat src/{a,b}.ts -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'cat src/{a,b}.ts' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] node -e "console.log(process.env)" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'node -e "console.log(process.env)"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] python -c "import os; print(dict(os.environ))" -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'python -c "import os; print(dict(os.environ))"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: "[Round2] node -e readFileSync('.e'+'nv') -> deny",
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `node -e "console.log(require('fs').readFileSync('.e'+'nv','utf8'))"` },
+        },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: "[Round2] python -c open('.env' + '.local') -> deny",
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `python -c "print(open('.env' + '.local').read())"` },
+        },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] node -e "console.log(process.env.NODE_ENV)" -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: { name: 'run_command', args: { CommandLine: 'node -e "console.log(process.env.NODE_ENV)"' } },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] shell write echo secret > config.js -> deny',
+      protocol: 'antigravity',
+      expect: 'deny',
+      payload: {
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `echo "const k = '${fakeN8nPrefixKey}';" > config.js` },
+        },
+        cwd: tmpRepo,
+      },
+    },
+    {
+      name: '[Round2] shell write echo clean > config.js -> allow',
+      protocol: 'antigravity',
+      expect: 'allow',
+      payload: {
+        toolCall: {
+          name: 'run_command',
+          args: { CommandLine: `echo "export const site = 'lab.zandclass.org';" > config.js` },
+        },
+        cwd: tmpRepo,
+      },
     },
 
     // --- Env Var Dumps & Printing ---
@@ -746,7 +940,7 @@ try {
   if (fs.existsSync(installerScriptPath)) {
     const instRes = spawnSync(
       process.execPath,
-      [installerScriptPath, '--global', '--skip-verify', '--home-dir', fakeHomeWithSpaces],
+      [installerScriptPath, '--global', '--git-hook', '--skip-verify', '--home-dir', fakeHomeWithSpaces],
       { encoding: 'utf8' }
     );
     total++;
@@ -787,6 +981,56 @@ try {
       }
       if (spaceOk) passed++;
       console.log(`${spaceOk ? 'PASS' : 'FAIL'} | [Installer] space-in-path quotes & execution (Claude/Codex/Grok)`);
+
+      // Lifecycle: --status
+      total++;
+      const statusRes = spawnSync(
+        process.execPath,
+        [installerScriptPath, '--status', '--home-dir', fakeHomeWithSpaces],
+        { encoding: 'utf8' }
+      );
+      const statusOk =
+        statusRes.status === 0 &&
+        statusRes.stdout.includes('[INSTALLED]') &&
+        !statusRes.stdout.includes('[NOT INSTALLED]');
+      if (statusOk) passed++;
+      console.log(`${statusOk ? 'PASS' : 'FAIL'} | [Installer] --status reports all platforms INSTALLED`);
+      if (!statusOk) console.log('  DETAIL:', statusRes.stdout, statusRes.stderr);
+
+      // Lifecycle: --uninstall preserves unrelated hook
+      total++;
+      const claudeCfgPath = path.join(fakeHomeWithSpaces, '.claude', 'settings.json');
+      const claudeCfg = JSON.parse(fs.readFileSync(claudeCfgPath, 'utf8'));
+      claudeCfg.hooks.PreToolUse.push({
+        matcher: 'Bash',
+        hooks: [{ type: 'command', command: 'echo keep-me' }],
+      });
+      fs.writeFileSync(claudeCfgPath, JSON.stringify(claudeCfg, null, 2) + '\n', 'utf8');
+
+      const uninstRes = spawnSync(
+        process.execPath,
+        [installerScriptPath, '--global', '--uninstall', '--git-hook', '--skip-verify', '--home-dir', fakeHomeWithSpaces],
+        { encoding: 'utf8' }
+      );
+      const afterCfg = JSON.parse(fs.readFileSync(claudeCfgPath, 'utf8'));
+      const keptUnrelated = afterCfg.hooks.PreToolUse.some((g) =>
+        (g.hooks || []).some((h) => h.command === 'echo keep-me')
+      );
+      const removedSafeguard = !afterCfg.hooks.PreToolUse.some((g) =>
+        (g.hooks || []).some((h) => String(h.command || '').includes('zack-ai-lab-safeguard.mjs'))
+      );
+      const grokRemoved = !fs.existsSync(
+        path.join(fakeHomeWithSpaces, '.grok', 'hooks', 'zack-ai-lab-safeguard.json')
+      );
+      const gitHookRemoved = !fs.existsSync(
+        path.join(fakeHomeWithSpaces, '.zack-ai-lab-safeguard', 'git-hooks', 'pre-push')
+      );
+      const uninstOk = uninstRes.status === 0 && keptUnrelated && removedSafeguard && grokRemoved && gitHookRemoved;
+      if (uninstOk) passed++;
+      console.log(`${uninstOk ? 'PASS' : 'FAIL'} | [Installer] --uninstall removes safeguard & preserves unrelated hook`);
+      if (!uninstOk) {
+        console.log('  DETAIL:', { status: uninstRes.status, keptUnrelated, removedSafeguard, grokRemoved, gitHookRemoved });
+      }
     }
   }
 
@@ -862,6 +1106,41 @@ try {
   const r5 = runHook({ toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } }, cwd: tmpRepo });
   console.log(`${r5.decision === 'deny' ? 'PASS' : 'FAIL'} | [Git] live git push with unpushed secret commit -> deny | got=${r5.decision}`);
   if (r5.decision === 'deny') passed++;
+
+  // 8) 無 upstream 分支有 3 筆未推送 commit，第 1 筆含密鑰、第 2-3 筆乾淨 -> push & native pre-push 都必須攔截
+  total++;
+  const multiRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'zack-safeguard-multi-'));
+  try {
+    execFileSync('git', ['init'], { cwd: multiRepo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: multiRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: multiRepo });
+    fs.writeFileSync(path.join(multiRepo, 'first.js'), `export const k = "${fakeGroqKey}";\n`);
+    execFileSync('git', ['add', 'first.js'], { cwd: multiRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--no-verify', '-m', 'c1-leak'], { cwd: multiRepo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(multiRepo, 'second.txt'), 'clean 2\n');
+    execFileSync('git', ['add', 'second.txt'], { cwd: multiRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--no-verify', '-m', 'c2-clean'], { cwd: multiRepo, stdio: 'ignore' });
+    fs.writeFileSync(path.join(multiRepo, 'third.txt'), 'clean 3\n');
+    execFileSync('git', ['add', 'third.txt'], { cwd: multiRepo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '--no-verify', '-m', 'c3-clean'], { cwd: multiRepo, stdio: 'ignore' });
+
+    const rMulti = runHook({ toolCall: { name: 'run_command', args: { CommandLine: 'git push origin main' } }, cwd: multiRepo });
+    const nativePrePush = spawnSync('node', [hookScriptPath, '--git-pre-push'], { cwd: multiRepo, encoding: 'utf8' });
+    const multiOk = rMulti.decision === 'deny' && nativePrePush.status === 1;
+    console.log(`${multiOk ? 'PASS' : 'FAIL'} | [Git] 3-commit first-push (secret in #1) & native --git-pre-push -> deny/exit 1 | got=${rMulti.decision}/${nativePrePush.status}`);
+    if (multiOk) passed++;
+
+    // 9) 非 ASCII / 中文路徑敏感檔 git add . -> deny (core.quotepath=false)
+    total++;
+    const zhDir = path.join(multiRepo, '測試目錄');
+    fs.mkdirSync(zhDir, { recursive: true });
+    fs.writeFileSync(path.join(zhDir, '.env.local'), 'FOO=1\n');
+    const rZh = runHook({ toolCall: { name: 'run_command', args: { CommandLine: 'git add .' } }, cwd: multiRepo });
+    console.log(`${rZh.decision === 'deny' ? 'PASS' : 'FAIL'} | [Git] Chinese path 測試目錄/.env.local + git add . -> deny | got=${rZh.decision}`);
+    if (rZh.decision === 'deny') passed++;
+  } finally {
+    fs.rmSync(multiRepo, { recursive: true, force: true });
+  }
 
   console.log(`\nConfig Dir: ${configDir}`);
   console.log(`Summary: ${passed}/${total} passed`);

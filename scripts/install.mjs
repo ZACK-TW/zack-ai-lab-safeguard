@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 /**
- * zack-ai-lab-safeguard 跨平台一鍵安裝工具（Windows / macOS / Linux）
+ * zack-ai-lab-safeguard 跨平台一鍵安裝／狀態檢查／解除安裝工具（Windows / macOS / Linux）
  *
  * 用法：
- *   node scripts/install.mjs --global
- *   node scripts/install.mjs --global --git-hook
- *   node scripts/install.mjs --global --platforms=antigravity,claude,codex,grok
- *   node scripts/install.mjs --project /path/to/repo --gitignore --git-hook
- *   node scripts/install.mjs --global --home-dir "/tmp/User With Spaces" --skip-verify
+ *   node scripts/install.mjs --global [--platforms=antigravity,claude,codex,grok] [--git-hook]
+ *   node scripts/install.mjs --project /path/to/repo [--platforms=...] [--gitignore] [--git-hook]
+ *   node scripts/install.mjs --status [--home-dir <dir>]
+ *   node scripts/install.mjs --global --uninstall [--platforms=...] [--git-hook] [--home-dir <dir>]
+ *   node scripts/install.mjs --project /path/to/repo --uninstall [--platforms=...] [--git-hook]
  */
 
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -23,9 +23,15 @@ const SOURCE_SCRIPT = path.join(ROOT_DIR, 'hooks', 'zack-ai-lab-safeguard.mjs');
 const SOURCE_ANTIGRAVITY_JSON = path.join(ROOT_DIR, 'hooks.json');
 const TEMPLATE_GITIGNORE = path.join(ROOT_DIR, 'templates', '.gitignore');
 const TEMPLATE_GIT_PRE_COMMIT = path.join(ROOT_DIR, 'templates', 'git-pre-commit');
+const TEMPLATE_GIT_PRE_PUSH = path.join(ROOT_DIR, 'templates', 'git-pre-push');
 const VERIFY_SCRIPT = path.join(ROOT_DIR, 'tests', 'verify-safeguard.mjs');
 
 const ALL_PLATFORMS = ['antigravity', 'claude', 'codex', 'grok'];
+const CODEX_MATCHER =
+  '^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|patch|read_file|view_file|write_file|edit_file|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|grep_search|find_by_name)$';
+const CLAUDE_MATCHER = 'Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob';
+const GROK_MATCHER =
+  'Bash|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch';
 
 function toPosix(p) {
   return p.replace(/\\/g, '/');
@@ -74,17 +80,51 @@ function mergeStandardHooks(dstJsonPath, { matcher, command, timeoutKey, timeout
   fs.writeFileSync(dstJsonPath, JSON.stringify(current, null, 2) + '\n', 'utf8');
 }
 
+function removeAntigravityHook(dstJsonPath) {
+  if (!fs.existsSync(dstJsonPath)) return false;
+  const current = readJsonOrEmpty(dstJsonPath);
+  if (!('zack-ai-lab-safeguard' in current)) return false;
+  delete current['zack-ai-lab-safeguard'];
+  fs.writeFileSync(dstJsonPath, JSON.stringify(current, null, 2) + '\n', 'utf8');
+  return true;
+}
+
+function removeStandardHook(dstJsonPath) {
+  if (!fs.existsSync(dstJsonPath)) return false;
+  const current = readJsonOrEmpty(dstJsonPath);
+  if (!Array.isArray(current?.hooks?.PreToolUse)) return false;
+  const before = current.hooks.PreToolUse.length;
+  current.hooks.PreToolUse = current.hooks.PreToolUse.filter((group) => {
+    const arr = Array.isArray(group?.hooks) ? group.hooks : [];
+    return !arr.some((h) => String(h?.command || '').includes('zack-ai-lab-safeguard.mjs'));
+  });
+  if (current.hooks.PreToolUse.length === before) return false;
+  fs.writeFileSync(dstJsonPath, JSON.stringify(current, null, 2) + '\n', 'utf8');
+  return true;
+}
+
 function copyScript(dstScriptPath) {
   fs.mkdirSync(path.dirname(dstScriptPath), { recursive: true });
   fs.copyFileSync(SOURCE_SCRIPT, dstScriptPath);
   chmodExecutable(dstScriptPath);
 }
 
-function writeGitPreCommitShim(preCommitPath, scriptPath) {
-  const template = fs.readFileSync(TEMPLATE_GIT_PRE_COMMIT, 'utf8');
+function writeGitHookShim(hookPath, templatePath, scriptPath) {
+  const template = fs.readFileSync(templatePath, 'utf8');
   const content = template.replace('__SAFEGUARD_SCRIPT_PATH__', toPosix(scriptPath)).replace(/\r\n/g, '\n');
-  fs.writeFileSync(preCommitPath, content, 'utf8');
-  chmodExecutable(preCommitPath);
+  fs.writeFileSync(hookPath, content, 'utf8');
+  chmodExecutable(hookPath);
+}
+
+function getGlobalGitHooksPath() {
+  try {
+    return execFileSync('git', ['config', '--global', '--get', 'core.hooksPath'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    return '';
+  }
 }
 
 function installGlobal(platforms, addGitHook, homeDirOverride) {
@@ -104,7 +144,7 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
       const dstJson = path.join(dir, 'settings.json');
       copyScript(dstScript);
       mergeStandardHooks(dstJson, {
-        matcher: 'Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob',
+        matcher: CLAUDE_MATCHER,
         command: `node "${toPosix(dstScript)}" --platform=claude`,
         timeoutKey: 'timeout',
         timeoutVal: 15,
@@ -116,7 +156,7 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
       const dstJson = path.join(dir, 'hooks.json');
       copyScript(dstScript);
       mergeStandardHooks(dstJson, {
-        matcher: '^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|read_file|write_file|edit_file)$',
+        matcher: CODEX_MATCHER,
         command: `node "${toPosix(dstScript)}" --platform=codex`,
         timeoutKey: 'timeout_sec',
         timeoutVal: 15,
@@ -129,7 +169,7 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
       const dstJson = path.join(hooksDir, 'zack-ai-lab-safeguard.json');
       copyScript(dstScript);
       mergeStandardHooks(dstJson, {
-        matcher: 'Bash|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch',
+        matcher: GROK_MATCHER,
         command: `node "${toPosix(dstScript)}" --platform=grok`,
         timeoutKey: 'timeout',
         timeoutVal: 15,
@@ -139,32 +179,26 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
   }
 
   if (addGitHook) {
-    let existing = '';
-    try {
-      existing = execFileSync('git', ['config', '--global', '--get', 'core.hooksPath'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'ignore'],
-      }).trim();
-    } catch {
-      existing = '';
-    }
-
+    const existing = homeDirOverride ? '' : getGlobalGitHooksPath();
     if (existing && !existing.includes('zack-ai-lab-safeguard')) {
       console.warn(
-        `[WARN] 偵測到既有的 git core.hooksPath：${existing}，為避免覆蓋請改用 --project <repo> --git-hook 或手動整合 pre-commit。`
+        `[WARN] 偵測到既有的 git core.hooksPath：${existing}，為避免覆蓋請改用 --project <repo> --git-hook 或手動整合。`
       );
     } else {
       const gitHooksDir = path.join(home, '.zack-ai-lab-safeguard', 'git-hooks');
       const gitScript = path.join(gitHooksDir, 'zack-ai-lab-safeguard.mjs');
       const preCommitPath = path.join(gitHooksDir, 'pre-commit');
+      const prePushPath = path.join(gitHooksDir, 'pre-push');
       copyScript(gitScript);
-      writeGitPreCommitShim(preCommitPath, gitScript);
+      writeGitHookShim(preCommitPath, TEMPLATE_GIT_PRE_COMMIT, gitScript);
+      writeGitHookShim(prePushPath, TEMPLATE_GIT_PRE_PUSH, gitScript);
       if (!homeDirOverride) {
         execFileSync('git', ['config', '--global', 'core.hooksPath', toPosix(gitHooksDir)], {
           stdio: 'ignore',
         });
       }
       console.log(`[OK] 全域原生 Git pre-commit 已安裝：${preCommitPath}`);
+      console.log(`[OK] 全域原生 Git pre-push 已安裝：${prePushPath}`);
     }
   }
 }
@@ -189,7 +223,7 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
       const dstJson = path.join(dir, 'settings.json');
       copyScript(dstScript);
       mergeStandardHooks(dstJson, {
-        matcher: 'Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob',
+        matcher: CLAUDE_MATCHER,
         command: 'node .claude/hooks/zack-ai-lab-safeguard.mjs --platform=claude',
         timeoutKey: 'timeout',
         timeoutVal: 15,
@@ -201,7 +235,7 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
       const dstJson = path.join(dir, 'hooks.json');
       copyScript(dstScript);
       mergeStandardHooks(dstJson, {
-        matcher: '^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|read_file|write_file|edit_file)$',
+        matcher: CODEX_MATCHER,
         command: 'node .codex/hooks/zack-ai-lab-safeguard.mjs --platform=codex',
         timeoutKey: 'timeout_sec',
         timeoutVal: 15,
@@ -214,7 +248,7 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
       const dstJson = path.join(hooksDir, 'zack-ai-lab-safeguard.json');
       copyScript(dstScript);
       mergeStandardHooks(dstJson, {
-        matcher: 'Bash|Read|Write|Edit|MultiEdit|Grep|Glob|shell|exec|read_file|write_file|edit_file|patch|apply_patch',
+        matcher: GROK_MATCHER,
         command: 'node .grok/hooks/zack-ai-lab-safeguard.mjs --platform=grok',
         timeoutKey: 'timeout',
         timeoutVal: 15,
@@ -243,20 +277,198 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
   if (addGitHook) {
     const gitHooksDir = path.join(repoDir, '.git', 'hooks');
     if (!fs.existsSync(gitHooksDir)) {
-      console.warn('[WARN] 目標目錄尚未初始化 Git（找不到 .git/hooks），略過原生 pre-commit 安裝。');
+      console.warn('[WARN] 目標目錄尚未初始化 Git（找不到 .git/hooks），略過原生 Git hook 安裝。');
     } else {
       const gitScript = path.join(gitHooksDir, 'zack-ai-lab-safeguard.mjs');
       const preCommitPath = path.join(gitHooksDir, 'pre-commit');
+      const prePushPath = path.join(gitHooksDir, 'pre-push');
       copyScript(gitScript);
-      writeGitPreCommitShim(preCommitPath, gitScript);
+      writeGitHookShim(preCommitPath, TEMPLATE_GIT_PRE_COMMIT, gitScript);
+      writeGitHookShim(prePushPath, TEMPLATE_GIT_PRE_PUSH, gitScript);
       console.log(`[OK] 原生 Git pre-commit 已安裝：${preCommitPath}`);
+      console.log(`[OK] 原生 Git pre-push 已安裝：${prePushPath}`);
     }
   }
+}
+
+function uninstallGlobal(platforms, removeGitHook, homeDirOverride) {
+  const home = homeDirOverride ? path.resolve(homeDirOverride) : os.homedir();
+
+  for (const p of platforms) {
+    if (p === 'antigravity') {
+      const dir = path.join(home, '.gemini', 'config');
+      const removed = removeAntigravityHook(path.join(dir, 'hooks.json'));
+      const script = path.join(dir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log(`[OK] Antigravity 已解除安裝（config updated: ${removed}）`);
+    } else if (p === 'claude') {
+      const dir = path.join(home, '.claude');
+      const removed = removeStandardHook(path.join(dir, 'settings.json'));
+      const script = path.join(dir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log(`[OK] Claude Code 已解除安裝（config updated: ${removed}）`);
+    } else if (p === 'codex') {
+      const dir = path.join(home, '.codex');
+      const removed = removeStandardHook(path.join(dir, 'hooks.json'));
+      const script = path.join(dir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log(`[OK] Codex CLI 已解除安裝（config updated: ${removed}）`);
+    } else if (p === 'grok') {
+      const hooksDir = path.join(home, '.grok', 'hooks');
+      const jsonFile = path.join(hooksDir, 'zack-ai-lab-safeguard.json');
+      const script = path.join(hooksDir, 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(jsonFile)) fs.rmSync(jsonFile, { force: true });
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log('[OK] Grok Build 已解除安裝');
+    }
+  }
+
+  if (removeGitHook) {
+    if (!homeDirOverride) {
+      const existing = getGlobalGitHooksPath();
+      if (existing && existing.includes('zack-ai-lab-safeguard')) {
+        try {
+          execFileSync('git', ['config', '--global', '--unset', 'core.hooksPath'], { stdio: 'ignore' });
+          console.log('[OK] 已移除全域 git core.hooksPath');
+        } catch {
+          // ignore unset failure
+        }
+      } else if (existing) {
+        console.warn(`[WARN] 既有的 core.hooksPath 非本工具設定，保留不變：${existing}`);
+      }
+    }
+    const gitHooksDir = path.join(home, '.zack-ai-lab-safeguard', 'git-hooks');
+    for (const f of ['zack-ai-lab-safeguard.mjs', 'pre-commit', 'pre-push']) {
+      const full = path.join(gitHooksDir, f);
+      if (fs.existsSync(full)) fs.rmSync(full, { force: true });
+    }
+    console.log(`[OK] 全域原生 Git hooks 已清理：${gitHooksDir}`);
+  }
+}
+
+function uninstallProject(targetRepo, platforms, removeGitHook) {
+  const repoDir = path.resolve(targetRepo);
+  for (const p of platforms) {
+    if (p === 'antigravity') {
+      const dir = path.join(repoDir, '.agents');
+      removeAntigravityHook(path.join(dir, 'hooks.json'));
+      const script = path.join(dir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log('[OK] Antigravity（專案）已解除安裝');
+    } else if (p === 'claude') {
+      const dir = path.join(repoDir, '.claude');
+      removeStandardHook(path.join(dir, 'settings.json'));
+      const script = path.join(dir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log('[OK] Claude Code（專案）已解除安裝');
+    } else if (p === 'codex') {
+      const dir = path.join(repoDir, '.codex');
+      removeStandardHook(path.join(dir, 'hooks.json'));
+      const script = path.join(dir, 'hooks', 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log('[OK] Codex CLI（專案）已解除安裝');
+    } else if (p === 'grok') {
+      const hooksDir = path.join(repoDir, '.grok', 'hooks');
+      const jsonFile = path.join(hooksDir, 'zack-ai-lab-safeguard.json');
+      const script = path.join(hooksDir, 'zack-ai-lab-safeguard.mjs');
+      if (fs.existsSync(jsonFile)) fs.rmSync(jsonFile, { force: true });
+      if (fs.existsSync(script)) fs.rmSync(script, { force: true });
+      console.log('[OK] Grok Build（專案）已解除安裝');
+    }
+  }
+
+  if (removeGitHook) {
+    const gitHooksDir = path.join(repoDir, '.git', 'hooks');
+    for (const f of ['zack-ai-lab-safeguard.mjs', 'pre-commit', 'pre-push']) {
+      const full = path.join(gitHooksDir, f);
+      if (fs.existsSync(full)) {
+        const isScript = f.endsWith('.mjs');
+        const content = isScript ? '' : fs.readFileSync(full, 'utf8');
+        if (isScript || content.includes('zack-ai-lab-safeguard')) {
+          fs.rmSync(full, { force: true });
+        }
+      }
+    }
+    console.log(`[OK] 專案原生 Git hooks 已清理：${gitHooksDir}`);
+  }
+}
+
+function hasStandardHookEntry(jsonPath) {
+  if (!fs.existsSync(jsonPath)) return false;
+  try {
+    const cfg = readJsonOrEmpty(jsonPath);
+    const groups = Array.isArray(cfg?.hooks?.PreToolUse) ? cfg.hooks.PreToolUse : [];
+    return groups.some((g) =>
+      Array.isArray(g?.hooks) &&
+      g.hooks.some((h) => String(h?.command || '').includes('zack-ai-lab-safeguard.mjs'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function printStatus(homeDirOverride) {
+  const home = homeDirOverride ? path.resolve(homeDirOverride) : os.homedir();
+  const checks = [
+    {
+      name: 'Antigravity',
+      cfgPath: path.join(home, '.gemini', 'config', 'hooks.json'),
+      scriptPath: path.join(home, '.gemini', 'config', 'hooks', 'zack-ai-lab-safeguard.mjs'),
+      configured: () => {
+        const p = path.join(home, '.gemini', 'config', 'hooks.json');
+        if (!fs.existsSync(p)) return false;
+        try {
+          const cfg = readJsonOrEmpty(p);
+          return Boolean(cfg['zack-ai-lab-safeguard']);
+        } catch {
+          return false;
+        }
+      },
+    },
+    {
+      name: 'Claude Code',
+      cfgPath: path.join(home, '.claude', 'settings.json'),
+      scriptPath: path.join(home, '.claude', 'hooks', 'zack-ai-lab-safeguard.mjs'),
+      configured: () => hasStandardHookEntry(path.join(home, '.claude', 'settings.json')),
+    },
+    {
+      name: 'Codex CLI',
+      cfgPath: path.join(home, '.codex', 'hooks.json'),
+      scriptPath: path.join(home, '.codex', 'hooks', 'zack-ai-lab-safeguard.mjs'),
+      configured: () => hasStandardHookEntry(path.join(home, '.codex', 'hooks.json')),
+    },
+    {
+      name: 'Grok Build',
+      cfgPath: path.join(home, '.grok', 'hooks', 'zack-ai-lab-safeguard.json'),
+      scriptPath: path.join(home, '.grok', 'hooks', 'zack-ai-lab-safeguard.mjs'),
+      configured: () =>
+        hasStandardHookEntry(path.join(home, '.grok', 'hooks', 'zack-ai-lab-safeguard.json')),
+    },
+  ];
+
+  console.log(`zack-ai-lab-safeguard 安裝狀態檢查（${home}）\n`);
+  for (const c of checks) {
+    const okCfg = c.configured();
+    const okScript = fs.existsSync(c.scriptPath);
+    const label = okCfg && okScript ? '[INSTALLED]' : '[NOT INSTALLED]';
+    console.log(`${label.padEnd(16)} ${c.name.padEnd(12)} config=${c.cfgPath} (script=${okScript ? 'ok' : 'missing'})`);
+  }
+
+  const gitHooksDir = path.join(home, '.zack-ai-lab-safeguard', 'git-hooks');
+  const hasPreCommit = fs.existsSync(path.join(gitHooksDir, 'pre-commit'));
+  const hasPrePush = fs.existsSync(path.join(gitHooksDir, 'pre-push'));
+  const hasGitScript = fs.existsSync(path.join(gitHooksDir, 'zack-ai-lab-safeguard.mjs'));
+  const globalHooksPath = homeDirOverride ? '' : getGlobalGitHooksPath();
+  const gitOk = hasPreCommit && hasPrePush && hasGitScript && (homeDirOverride ? true : globalHooksPath.includes('zack-ai-lab-safeguard'));
+  console.log(
+    `${(gitOk ? '[INSTALLED]' : '[NOT INSTALLED]').padEnd(16)} ${'Git Native'.padEnd(12)} pre-commit=${hasPreCommit ? 'ok' : 'missing'} pre-push=${hasPrePush ? 'ok' : 'missing'} core.hooksPath=${globalHooksPath || '(override/unset)'}`
+  );
 }
 
 function parseArgs(argv) {
   const opts = {
     mode: null,
+    uninstall: false,
     project: null,
     platforms: [...ALL_PLATFORMS],
     gitHook: false,
@@ -267,7 +479,11 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--global') {
+    if (a === '--status') {
+      opts.mode = 'status';
+    } else if (a === '--uninstall') {
+      opts.uninstall = true;
+    } else if (a === '--global') {
       opts.mode = 'global';
     } else if (a === '--project') {
       opts.mode = 'project';
@@ -313,14 +529,32 @@ function main() {
   if (!opts.mode) {
     console.log(
       [
-        'zack-ai-lab-safeguard 跨平台安裝工具（Windows / macOS / Linux）',
+        'zack-ai-lab-safeguard 跨平台安裝／管理工具（Windows / macOS / Linux）',
         '',
         '用法：',
         '  node scripts/install.mjs --global [--platforms=antigravity,claude,codex,grok] [--git-hook]',
         '  node scripts/install.mjs --project <repoPath> [--platforms=...] [--gitignore] [--git-hook]',
+        '  node scripts/install.mjs --status [--home-dir <dir>]',
+        '  node scripts/install.mjs --global --uninstall [--platforms=...] [--git-hook]',
+        '  node scripts/install.mjs --project <repoPath> --uninstall [--platforms=...] [--git-hook]',
       ].join('\n')
     );
     process.exit(1);
+  }
+
+  if (opts.mode === 'status') {
+    printStatus(opts.homeDir);
+    return;
+  }
+
+  if (opts.uninstall) {
+    if (opts.mode === 'global') {
+      uninstallGlobal(opts.platforms, opts.gitHook, opts.homeDir);
+    } else {
+      if (!opts.project) throw new Error('請透過 --project <repoPath> 指定目標專案路徑。');
+      uninstallProject(opts.project, opts.platforms, opts.gitHook);
+    }
+    return;
   }
 
   if (opts.mode === 'global') {

@@ -1,0 +1,18 @@
+#!/bin/sh
+# zack-ai-lab-safeguard — Native Git pre-push hard gate (Fail-Closed)
+# Runs independently of Antigravity / Claude Code / Codex / Grok Build.
+
+SCRIPT_PATH="__SAFEGUARD_SCRIPT_PATH__"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "🔒 [安全門禁] Fail-Closed：找不到 node，無法執行推送前密鑰檢查，已中止 push。" >&2
+  exit 1
+fi
+
+if [ ! -f "$SCRIPT_PATH" ]; then
+  echo "🔒 [安全門禁] Fail-Closed：找不到門禁腳本 $SCRIPT_PATH，已中止 push。" >&2
+  exit 1
+fi
+
+node "$SCRIPT_PATH" --git-pre-push
+exit $?

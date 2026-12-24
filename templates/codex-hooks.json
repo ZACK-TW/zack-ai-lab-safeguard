@@ -2,7 +2,7 @@
   "hooks": {
     "PreToolUse": [
       {
-        "matcher": "^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|read_file|write_file|edit_file)$",
+        "matcher": "^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|patch|read_file|view_file|write_file|edit_file|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|grep_search|find_by_name)$",
         "hooks": [
           {
             "type": "command",

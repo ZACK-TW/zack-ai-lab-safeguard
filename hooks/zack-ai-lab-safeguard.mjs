@@ -93,8 +93,56 @@ const SECRET_PATTERNS = [
     minLength: 16,
   },
   {
+    name: 'Groq API Key',
+    regex: /\bgsk_[A-Za-z0-9]{48,56}\b/g,
+  },
+  {
+    name: 'Perplexity API Key',
+    regex: /\bpplx-[A-Za-z0-9]{40,}\b/g,
+  },
+  {
+    name: 'Replicate API Token',
+    regex: /\br8_[A-Za-z0-9]{35,}\b/g,
+  },
+  {
+    name: 'Tavily API Key',
+    regex: /\btvly-(?:dev-|prod-)?[A-Za-z0-9_-]{24,}\b/g,
+  },
+  {
+    name: 'Firecrawl API Key',
+    regex: /\bfc-[0-9a-fA-F]{32}\b/g,
+  },
+  {
+    name: 'Resend API Key',
+    regex: /\bre_[A-Za-z0-9_]{24,}\b/g,
+  },
+  {
+    name: 'SendGrid API Key',
+    regex: /\bSG\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,}\b/g,
+  },
+  {
+    name: 'Notion Integration Token',
+    regex: /\b(?:secret_[A-Za-z0-9]{43}|ntn_[A-Za-z0-9]{40,})\b/g,
+  },
+  {
+    name: 'Airtable Personal Access Token',
+    regex: /\bpat[A-Za-z0-9]{14}\.[0-9a-f]{64}\b/g,
+  },
+  {
+    name: 'Supabase Access Token',
+    regex: /\bsbp_[0-9a-f]{40}\b/g,
+  },
+  {
+    name: 'npm Access Token',
+    regex: /\bnpm_[A-Za-z0-9]{36}\b/g,
+  },
+  {
+    name: 'PyPI API Token',
+    regex: /\bpypi-[A-Za-z0-9_-]{50,}\b/g,
+  },
+  {
     name: 'Hardcoded Secret Assignment',
-    regex: /["']?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|FIREBASE_TOKEN|TELA_REMOTE_TOKEN|SUPABASE_SERVICE_ROLE_KEY|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|GH_TOKEN|PRIVATE_KEY|API_SECRET|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN)["']?\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})["']?/g,
+    regex: /["']?(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|GOOGLE_API_KEY|FIREBASE_TOKEN|TELA_REMOTE_TOKEN|SUPABASE_SERVICE_ROLE_KEY|SUPABASE_ACCESS_TOKEN|STRIPE_SECRET_KEY|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|GH_TOKEN|CLOUDFLARE_API_TOKEN|CF_API_TOKEN|CLOUDFLARE_API_KEY|VERCEL_TOKEN|DISCORD_BOT_TOKEN|NOTION_TOKEN|NOTION_API_KEY|RESEND_API_KEY|PRIVATE_KEY|API_SECRET|SECRET_KEY|ACCESS_TOKEN|AUTH_TOKEN)["']?\s*[:=]\s*["']?([A-Za-z0-9_./+=-]{20,})["']?/g,
     valueGroup: 1,
     requireEntropy: true,
     minLength: 20,
@@ -212,6 +260,15 @@ function isSecretBasename(lower, allowGlobs) {
   return false;
 }
 
+function expandSimpleBraces(str) {
+  const m = str.match(/^([^{}]*)\{([^{}]+)\}([^{}]*)$/);
+  if (!m) return [str];
+  const [, prefix, inner, suffix] = m;
+  if (!inner.includes(',')) return [str];
+  const parts = inner.split(',').slice(0, 16);
+  return parts.map((p) => `${prefix}${p}${suffix}`);
+}
+
 function isSecretFilePath(rawPath, { allowGlobs = true } = {}) {
   if (!rawPath || typeof rawPath !== 'string') return false;
   const trimmed = rawPath
@@ -219,6 +276,22 @@ function isSecretFilePath(rawPath, { allowGlobs = true } = {}) {
     .replace(/^[<>]+/, '')
     .replace(/[;|)}]+$/, '');
   if (!trimmed) return false;
+
+  // Check brace expansion alternatives (e.g. {.env,README.md}, *.{env,json}, .env{,.local})
+  if (allowGlobs && trimmed.includes('{') && trimmed.includes('}')) {
+    const expanded = expandSimpleBraces(trimmed);
+    if (expanded.length > 1) {
+      return expanded.some((alt) => isSecretFilePath(alt, { allowGlobs: true }));
+    }
+  }
+  // Also handle trailing } stripped earlier (e.g. `cat {.env,README.md}` -> `{.env,README.md`)
+  if (allowGlobs && rawPath.trim().includes('{') && rawPath.trim().includes('}')) {
+    const rawTrimmed = rawPath.trim().replace(/^[<>]+/, '').replace(/[;|)]+$/, '');
+    const expanded = expandSimpleBraces(rawTrimmed);
+    if (expanded.length > 1) {
+      return expanded.some((alt) => isSecretFilePath(alt, { allowGlobs: true }));
+    }
+  }
 
   // Variant 1: standard path normalization (handles Windows paths like C:\proj\.env)
   const norm1 = trimmed.replace(/^["'`]+|["'`]+$/g, '').replace(/\\/g, '/');
@@ -357,27 +430,122 @@ function scanSecretsInText(text, fileLabel = '') {
   return findings;
 }
 
-function splitCommandSegments(cmd) {
-  return String(cmd || '')
-    .split(/(?:&&|\|\||;|\r?\n)+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+/**
+ * Decode Bash ANSI-C quoting literals like $'\x2e\x65\x6e\x76' or $'\056env'.
+ */
+function decodeAnsiCQuotes(str) {
+  return String(str || '').replace(/\$'((?:\\.|[^'\\])*)'/g, (_, body) =>
+    body
+      .replace(/\\x([0-9a-fA-F]{2})/g, (__, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\([0-7]{1,3})/g, (__, oct) => String.fromCharCode(parseInt(oct, 8)))
+      .replace(/\\(['"\\])/g, '$1')
+  );
 }
 
 /**
- * Shell-aware tokenizer that concatenates adjacent quoted/unquoted fragments
- * within a single whitespace-delimited token (e.g. `.e'n'v` -> `.env`, `.e"n"v` -> `.env`).
+ * Quote-aware command segment splitter:
+ * - Only splits on &&, ||, ;, \r?\n when outside single/double quotes.
+ * - Inside "...", treats \" and \\ as escaped so quotes don't close early.
+ * - Inside '...', follows POSIX rules (no backslash escaping).
+ */
+function splitCommandSegments(cmd) {
+  const s = String(cmd || '');
+  const segments = [];
+  let current = '';
+  let quote = null;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    const next = s[i + 1];
+
+    if (quote === '"') {
+      if (ch === '\\' && (next === '"' || next === '\\')) {
+        current += ch + next;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        quote = null;
+      }
+      current += ch;
+      continue;
+    }
+
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      }
+      current += ch;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '\r' && next === '\n') {
+      const t = current.trim();
+      if (t) segments.push(t);
+      current = '';
+      i++;
+      continue;
+    }
+    if (ch === ';' || ch === '\n' || ch === '\r') {
+      const t = current.trim();
+      if (t) segments.push(t);
+      current = '';
+      continue;
+    }
+    if ((ch === '&' && next === '&') || (ch === '|' && next === '|')) {
+      const t = current.trim();
+      if (t) segments.push(t);
+      current = '';
+      i++;
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const tail = current.trim();
+  if (tail) segments.push(tail);
+  return segments;
+}
+
+/**
+ * Shell-aware tokenizer that:
+ * - Decodes ANSI-C $'...' literals (\xHH, \ooo)
+ * - Honors \" and \\ inside double quotes
+ * - Concatenates adjacent quoted/unquoted fragments within one token (e.g. `.e'n'v` -> `.env`)
  */
 function tokenizeSegment(seg) {
+  const decoded = decodeAnsiCQuotes(seg);
   const tokens = [];
   let current = '';
   let quote = null;
   let hasContent = false;
 
-  for (let i = 0; i < seg.length; i++) {
-    const ch = seg[i];
-    if (quote) {
-      if (ch === quote) {
+  for (let i = 0; i < decoded.length; i++) {
+    const ch = decoded[i];
+    const next = decoded[i + 1];
+
+    if (quote === '"') {
+      if (ch === '\\' && (next === '"' || next === '\\')) {
+        current += next;
+        hasContent = true;
+        i++;
+      } else if (ch === '"') {
+        quote = null;
+      } else {
+        current += ch;
+        hasContent = true;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") {
         quote = null;
       } else {
         current += ch;
@@ -415,8 +583,10 @@ function extractPathCandidatesFromShell(seg) {
     const spaceParts = /\s/.test(rawTok) ? rawTok.split(/\s+/).filter(Boolean) : [rawTok];
     for (const sp of spaceParts) {
       if (sp !== rawTok) candidates.push(sp);
-      // Split on redirections, pipes, subshells, assignments (e.g. dd if=.env, cat<.env*, -Path=.env, $(<.env))
-      const subParts = sp.split(/[=<>|`(),{}]/).filter(Boolean);
+      // Keep brace expressions intact for expandSimpleBraces, then also split on redirections/assignments
+      const subParts = sp.includes('{') && sp.includes('}')
+        ? sp.split(/[=<>|`()]/).filter(Boolean)
+        : sp.split(/[=<>|`(),{}]/).filter(Boolean);
       for (const part of subParts) {
         if (part !== sp) candidates.push(part);
       }
@@ -434,7 +604,7 @@ function resolveDir(baseDir, target) {
 
 function runGit(repoDir, gitArgs) {
   try {
-    return execFileSync('git', gitArgs, {
+    return execFileSync('git', ['-c', 'core.quotepath=false', ...gitArgs], {
       cwd: repoDir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -502,7 +672,27 @@ function checkShellSecretAccess(segment) {
     return '🔒 [安全門禁] 禁止透過終端機輸出或傳送敏感密鑰環境變數。';
   }
 
-  // 3. Block input OR output redirections targeting secret files or globs (e.g. `cat<.env`, `echo X > .env`, `while read < .env*`)
+  // 3. Block runtime script environment dumps & secret key lookups (node/python/ruby/perl/php)
+  if (/(?:^|\||\s)(?:node|bun|deno|tsx|ts-node|python|python3|py|ruby|perl|php)(?=$|\s)/i.test(trimmed)) {
+    if (
+      /Object\.(?:entries|values|assign)\s*\(\s*process\.env\b/i.test(trimmed) ||
+      /\bprocess\.env(?![.\[\w])/.test(trimmed) ||
+      /\bdict\s*\(\s*os\.environ\b/i.test(trimmed) ||
+      /\bos\.environ\.(?:copy|items|values)\s*\(/i.test(trimmed) ||
+      /\bos\.environ(?![.\[\w])/.test(trimmed)
+    ) {
+      return '🔒 [安全門禁] 禁止透過腳本傾印完整環境變數（process.env / os.environ）。請僅讀取單一非敏感設定鍵。';
+    }
+    if (
+      /(?:process\.env|os\.environ(?:\.get)?)\s*(?:\.\s*|[\[(]\s*["'])[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)[A-Z0-9_]*/i.test(
+        trimmed
+      )
+    ) {
+      return '🔒 [安全門禁] 禁止透過腳本讀取或輸出敏感密鑰環境變數。';
+    }
+  }
+
+  // 4. Block input OR output redirections targeting secret files or globs (e.g. `cat<.env`, `echo X > .env`, `while read < .env*`)
   const redirMatches = trimmed.matchAll(/[<>]{1,2}\s*([^\s;|&)>]+)/g);
   for (const rm of redirMatches) {
     const target = tokenizeSegment(rm[1])[0] || rm[1];
@@ -511,7 +701,19 @@ function checkShellSecretAccess(segment) {
     }
   }
 
-  // 4. Allow strictly pure, non-piped safe checks like `Test-Path .env` or `git check-ignore .env`
+  // 5. Scan shell file-write commands for hardcoded secret literals (e.g. `echo "k=n8n_api_..." > config.js`)
+  if (/(?:[>]{1,2}|<<|\b(?:tee|set-content|sc|add-content|ac|out-file)\b)/i.test(trimmed)) {
+    const writeFindings = scanSecretsInText(trimmed, '(shell-write)');
+    if (writeFindings.length > 0) {
+      return (
+        '🔒 [安全門禁] 禁止透過終端機將疑似真實密鑰寫入檔案：\n' +
+        `${formatFindings(writeFindings)}\n` +
+        '請改用環境變數讀取，切勿將真實密鑰寫入程式碼或設定檔。'
+      );
+    }
+  }
+
+  // 6. Allow strictly pure, non-piped safe checks like `Test-Path .env` or `git check-ignore .env`
   if (
     /^(?:test-path|git\s+check-ignore)\b/i.test(trimmed) &&
     !/[|<>`$]/.test(trimmed)
@@ -519,9 +721,9 @@ function checkShellSecretAccess(segment) {
     return null;
   }
 
-  // 5. Verbs that read, write, link, archive, search, copy, source, or exfiltrate file contents
+  // 7. Verbs that read, write, link, archive, search, copy, source, or exfiltrate file contents
   const READ_WRITE_EXFIL_VERB =
-    /(?:^|\||\s|\$\(|`)(?:cat|tac|rev|bat|batcat|type|more|less|head|tail|nl|od|xxd|hexdump|strings|cut|tr|sort|uniq|jq|yq|dd|get-content|gc|set-content|sc|add-content|ac|out-file|select-string|sls|grep|egrep|fgrep|rg|ag|findstr|awk|sed|clip|set-clipboard|base64|certutil|curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm|scp|rsync|cp|copy|copy-item|move-item|mv|ln|mklink|tar|zip|7z|compress-archive|find|xargs|python|python3|py|node|ruby|perl|php|pwsh|powershell|source|\.)(?=$|\s|<|>|\|)/i;
+    /(?:^|\||\s|\$\(|`)(?:cat|tac|rev|bat|batcat|type|more|less|head|tail|nl|od|xxd|hexdump|strings|cut|tr|sort|uniq|jq|yq|dd|get-content|gc|set-content|sc|add-content|ac|out-file|select-string|sls|grep|egrep|fgrep|rg|ag|findstr|awk|sed|clip|set-clipboard|base64|certutil|curl|wget|invoke-webrequest|iwr|invoke-restmethod|irm|scp|rsync|cp|copy|copy-item|move-item|mv|ln|mklink|tar|zip|7z|compress-archive|find|xargs|node|bun|deno|tsx|ts-node|python|python3|py|ruby|perl|php|pwsh|powershell|source|\.)(?=$|\s|<|>|\|)/i;
 
   const hasPipeToReader =
     /\|\s*(?:cat|bat|gc|get-content|type|more|less|head|tail|grep|sls|select-string|base64|clip|set-clipboard|curl|iwr|irm|xargs|foreach-object|%)\b/i.test(
@@ -539,8 +741,12 @@ function checkShellSecretAccess(segment) {
     }
   }
 
-  // 6. Inline script file-read reference (e.g. fs.readFileSync(".env"), open(".env.local"))
-  const inlineEnvMatch = trimmed.match(
+  // 8. Inline script file-read reference with string-concatenation de-obfuscation
+  // Catches fs.readFileSync('.e' + 'nv'), open(".env" + ".local"), open('.e' 'nv')
+  const collapsed = decodeAnsiCQuotes(trimmed)
+    .replace(/['"]\s*\+\s*['"]/g, '')
+    .replace(/(\([^)]*?)['"]\s+['"]([^)]*?\))/g, '$1$2');
+  const inlineEnvMatch = collapsed.match(
     /["']([^"']*?(?:\.env(?:\.[A-Za-z0-9_.*?-]+|[*?\[][^"']*)?|id_rsa|id_ed25519|mcp_oauth_tokens\.json|firebase-adminsdk[^"']*\.json))["']/i
   );
   if (inlineEnvMatch && isSecretFilePath(inlineEnvMatch[1], { allowGlobs: true })) {
@@ -832,22 +1038,19 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
 
   if (subcommand === 'push') {
     const upstream = runGit(repoDir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
-    let range = null;
+    let logArgsBase = null;
     if (upstream && upstream.trim()) {
-      range = `${upstream.trim()}..HEAD`;
+      logArgsBase = ['log', `${upstream.trim()}..HEAD`];
     } else {
       const hasHead = runGit(repoDir, ['rev-parse', '--verify', 'HEAD']);
       if (hasHead && hasHead.trim()) {
-        const hasParent = runGit(repoDir, ['rev-parse', '--verify', 'HEAD~5']);
-        range = hasParent ? 'HEAD~5..HEAD' : 'HEAD';
+        // Inspect EVERY commit not yet present on any remote ref (fixes 2-4 and >5 commit blind spot)
+        logArgsBase = ['log', 'HEAD', '--not', '--remotes'];
       }
     }
 
-    if (range) {
-      const unpushedNames =
-        range === 'HEAD'
-          ? runGit(repoDir, ['show', '--name-only', '--pretty=format:', 'HEAD'])
-          : runGit(repoDir, ['log', range, '--name-only', '--pretty=format:']);
+    if (logArgsBase) {
+      const unpushedNames = runGit(repoDir, [...logArgsBase, '--name-only', '--pretty=format:']);
       if (unpushedNames === null) {
         return '🔒 [安全門禁] Fail-Closed：無法檢查待推送 commit 檔案清單，已中止 git push。';
       }
@@ -869,10 +1072,7 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
         );
       }
 
-      const unpushedDiff =
-        range === 'HEAD'
-          ? runGit(repoDir, ['show', '-U0', '--pretty=format:', 'HEAD'])
-          : runGit(repoDir, ['log', range, '-p', '-U0', '--pretty=format:']);
+      const unpushedDiff = runGit(repoDir, [...logArgsBase, '-p', '-U0', '--pretty=format:']);
       if (unpushedDiff === null) {
         return '🔒 [安全門禁] Fail-Closed：無法檢查待推送 commit 內容，已中止 git push。';
       }
@@ -1164,9 +1364,26 @@ function runNativeGitPreCommit() {
   }
 }
 
+function runNativeGitPrePush() {
+  try {
+    const blockReason = inspectGitCommitOrPush(process.cwd(), 'push', []);
+    if (blockReason) {
+      process.stderr.write(blockReason + '\n');
+      process.exit(1);
+    }
+    process.exit(0);
+  } catch (err) {
+    process.stderr.write(`🔒 [安全門禁] Fail-Closed：Git pre-push 檢查發生異常：${err?.message || err}\n`);
+    process.exit(1);
+  }
+}
+
 function main() {
   if (process.argv.includes('--git-pre-commit')) {
     return runNativeGitPreCommit();
+  }
+  if (process.argv.includes('--git-pre-push')) {
+    return runNativeGitPrePush();
   }
 
   let raw = '';
@@ -1232,7 +1449,13 @@ function main() {
   if (toolName === 'apply_patch' || toolName === 'patch') {
     return handleApplyPatch(args);
   }
-  if (toolName === 'read_file' || toolName === 'view_file' || toolName === 'read') {
+  if (
+    toolName === 'read_file' ||
+    toolName === 'view_file' ||
+    toolName === 'view_file_outline' ||
+    toolName === 'view_code_item' ||
+    toolName === 'read'
+  ) {
     return handleFileRead(args);
   }
   if (
