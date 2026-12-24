@@ -1864,15 +1864,18 @@ try {
   total++;
   const vHook = spawnSync(process.execPath, [hookScriptPath, '--version'], { encoding: 'utf8' });
   const vInst = spawnSync(process.execPath, [installerScriptPath, '--version'], { encoding: 'utf8' });
+  const pkg = JSON.parse(fs.readFileSync(path.join(defaultRoot, 'package.json'), 'utf8'));
+  const version = 'v' + pkg.version.replace(/\.0$/, '');
+  const versionLabel = pkg.name + ' ' + version;
   const denySample = runHook({ toolCall: { name: 'read_file', args: { Path: '/x/.env' } } });
   const verOk =
     vHook.status === 0 &&
-    vHook.stdout.trim() === 'zack-ai-lab-safeguard v3.1' &&
+    vHook.stdout.trim() === versionLabel &&
     vInst.status === 0 &&
-    vInst.stdout.trim() === 'zack-ai-lab-safeguard v3.1' &&
-    String(denySample.reason || '').includes('[安全門禁 v3.1]');
+    vInst.stdout.trim() === versionLabel &&
+    String(denySample.reason || '').includes(`[安全門禁 ${version}]`);
   if (verOk) passed++;
-  console.log(`${verOk ? 'PASS' : 'FAIL'} | [Version] --version CLI & [安全門禁 v3.1] banner verified`);
+  console.log(`${verOk ? 'PASS' : 'FAIL'} | [Version] --version CLI & [安全門禁 ${version}] banner verified`);
   if (!verOk) console.log('  DETAIL:', { hook: vHook.stdout.trim(), inst: vInst.stdout.trim(), reason: denySample.reason });
 
   // 17) Performance latency benchmark (10 invocations, median < 250ms)

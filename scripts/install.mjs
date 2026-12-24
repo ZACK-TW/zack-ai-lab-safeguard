@@ -73,8 +73,10 @@ function groupFor(opts, platform, script) {
     if (/["$%`\r\n]/.test(script)) throw new Error('全域安裝路徑包含無法跨 Shell 安全引用的字元。');
     const flag = platform === 'antigravity' ? '' : ' --platform=' + platform;
     handler.command = `node "${toPosix(script)}"${flag}`;
+    delete handler.commandWindows;
   } else if (platform === 'codex' && !fs.existsSync(path.join(opts.root, '.git'))) {
     handler.command = `node .codex/hooks/${SCRIPT} --platform=codex`;
+    delete handler.commandWindows;
   }
   return group;
 }
@@ -277,7 +279,7 @@ function printStatus(opts) {
       const configured = groups.some((g) =>
         g?.matcher === wanted.matcher && Array.isArray(g.hooks) && g.hooks.some((h) =>
           h?.type === 'command' && h.command === handler.command && h.timeout === handler.timeout &&
-          !h.async && !h.commandWindows && !h.if));
+          !h.async && h.commandWindows === handler.commandWindows && !h.if));
       const engine = scriptStatus(script);
       const active = configured && cfg[key]?.enabled !== false && !cfg.disableAllHooks && engine.matches;
       const found = fs.existsSync(script) || groups.some((g) => g.hooks.some((h) => h?.command?.includes?.(SCRIPT)));

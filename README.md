@@ -1,10 +1,10 @@
-# zack-ai-lab-safeguard v3.1 — 安全門禁
+# zack-ai-lab-safeguard v3.2 — 安全門禁
 
-> **繁體中文** | [English](./README.en.md)
+> **繁體中文** | [English](./README.en.md) | [版本與升級紀錄](./CHANGELOG.md)
 
-> **`.env` 密鑰隔離 · 多平台 AI Agent `PreToolUse` 與原生 Git（`pre-commit` + `pre-push`）雙鎖硬攔截**
->
-> 一套零外部依賴的安全門禁引擎，單一核心腳本同時原生相容 **Antigravity**、**Claude Code**、**OpenAI Codex CLI**、**Grok Build** 與 **原生 Git（`pre-commit` + `pre-push`）**，內建獨立 repo 掃描器（`--scan`）、已安裝檔案自我保護與遮蔽稽核日誌（`--audit`）。
+用一份零外部相依的 Node.js 腳本檢查 AI 工具操作、Git 提交與推送。也可以單獨掃描資料夾。需要 Node.js 18 以上版本。Git 功能需要支援 `--diff-merges=first-parent` 的 Git。建議先在專案執行 `npm test` 和 `npm run scan`，無須安裝依賴。
+
+**從舊版升級**時，先以 `node scripts/install.mjs --status` 確認安裝範圍。更新原始碼不會更新已複製的 Hook。依原本範圍重新安裝，並在宿主工具重新檢查信任設定。
 
 ---
 
@@ -12,11 +12,11 @@
 
 | 平台 | 全域設定位置 | 專案設定位置 | 協議相容細節 |
 | :--- | :--- | :--- | :--- |
-| **Antigravity** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | `toolCall` 協議（含 `view_file_outline` / `view_code_item`），嚴格 protojson 輸出 |
-| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input`（`Bash` / `PowerShell` / `pwsh` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`），標準 `hookSpecificOutput` 輸出 |
-| **OpenAI Codex CLI** | `~/.codex/hooks.json` | `.codex/hooks.json` | 支援 `Bash` / `shell`（字串與陣列指令）、`apply_patch` 與對齊工具名稱；安裝後於 Codex 執行 `/hooks` 信任即可啟用 |
-| **Grok Build** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | 同時相容 camelCase（`toolName`/`toolInput`）與 snake_case，專案內需 `/hooks-trust` 或 `--trust` |
-| **原生 Git 雙鎖** | `git config --global core.hooksPath` | `.git/hooks/{pre-commit,pre-push}` | 獨立於 AI 工具外的硬防線；`pre-push` 完整解析 Git stdin 推送信號（含非 HEAD 分支，自動略過刪分支） |
+| **[Antigravity](https://antigravity.google/docs/hooks/)** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | 讀取 `toolCall.name` 與 `args`，回傳 `decision`。支援現行及舊版工具名稱。 |
+| **[Claude Code](https://code.claude.com/docs/en/hooks)** | `~/.claude/settings.json` | `.claude/settings.json` | 檢查 Bash、PowerShell、讀寫、編輯及搜尋工具。專案指令使用 `CLAUDE_PROJECT_DIR`。 |
+| **[OpenAI Codex CLI](https://developers.openai.com/codex/hooks/)** | `$CODEX_HOME/hooks.json`，預設 `~/.codex/hooks.json` | `.codex/hooks.json` | 檢查 `Bash`、`apply_patch` 的 `tool_input.command` 等欄位。變更設定後以 `/hooks` 審查並信任。 |
+| **[Grok Build](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/custom-hooks.md)** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | 支援 `toolName`、`tool_name` 與 `run_terminal_cmd`、`search_replace`。專案需經 `/hooks-trust` 等方式信任。 |
+| **[原生 Git](https://git-scm.com/docs/githooks)** | `git config --global core.hooksPath` | `.git/hooks/{pre-commit,pre-push}` | 檢查實際暫存內容和 Git 從 stdin 傳入的每一筆推送更新。 |
 
 ---
 
@@ -39,73 +39,74 @@ zack-ai-lab-safeguard/
 │   ├── .gitignore                     # 標準 .env 與私鑰隔離規則範本
 │   └── .env.example                   # 安全環境變數範本（含 LINE / n8n / AI Keys）
 ├── scripts/
-│   ├── install.mjs                    # 跨平台安裝／狀態檢查／稽核查詢／解除安裝引擎
-│   ├── install-global.ps1             # Windows PowerShell 全域安裝包裝腳本
-│   └── install-project.ps1            # Windows PowerShell 專案安裝包裝腳本
+│   ├── install.mjs                    # 安裝、狀態、稽核與解除安裝
+│   ├── install-files.mjs              # 檔案歸屬、變更前檢查和失敗還原
+│   ├── install-global.ps1             # Windows 全域安裝
+│   └── install-project.ps1            # Windows 專案安裝
+├── CHANGELOG.md                       # 版本與升級注意事項
 └── tests/
-    └── verify-safeguard.mjs           # 全方位自動化紅隊驗證與延遲測試套件
+    ├── verify-safeguard.mjs           # 核心驗證與啟動延遲基準
+    └── *.test.mjs                     # 平台、指令、Git、安裝、掃描與版本回歸測試
 ```
 
 ---
 
-## 五層防禦與安全邊界
+## 檢查範圍與限制
 
-1. **`.gitignore` 靜態隔離（專案層）**
-   - 永遠忽略 `.env`、`.env.*`、`*.env`、私鑰（`*.pem`、`*.key`、`id_rsa`、`id_ed25519`）與雲端憑證；白名單放行 `.env.example` / `.env.sample` / `.env.template` / `.env.dist`。
-2. **`.env` 與紅隊混淆繞過隔離（Agent 工具層 `PreToolUse`）**
-   - 攔截檔案讀寫／搜尋工具與符號連結（`fs.realpathSync` 解析指向 `.env` 的軟連結）。
-   - Quote-aware 分段、單管線分段（`splitPipeParts`）與命令替換展開（`$(...)` / `` `...` ``，自動略過單引號字面量 `'$(env)'`）。
-   - 攔截紅隊繞過手法：
-     - Glob / 隱藏檔 / 多層大括號展開：`cat .env*`、`cat .en?`、`cat *.env`、`cat .*`、`cat {.,src}/{.env,a.js}`、`glob: "*.{env,json}"`
-     - 引號／跳脫／ANSI-C 混淆：`cat .e'n'v`、`cat .e"n"v`、`cat \.env`、`cat $'\x2e\x65\x6e\x76'`
-     - 巢狀 Subshell 與 PowerShell 編碼指令：`bash -c "cd . ; cat .env"`、`sh -c "true | git push"`、`powershell -EncodedCommand ...`、`pwsh -ec ...`
-     - 環境變數外洩與管道／替換：`env`、`echo ok | env`、`echo $(env)`、`echo y | git commit --no-verify`、`python -c "print(os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))"`、`node -e "console.log(process.env)"`（不誤擋 `process.env.NODE_ENV`、`env NODE_ENV=production npm run build`、`ls -la .*`）
-     - 腳本字串拼接讀檔與 Shell 寫檔密鑰掃描：`fs.readFileSync('.e'+'nv')`、`open('.env' + '.local')`、`echo "k='n8n_api_...'" > config.js`
-     - 間接讀取防護：`grep -r TOKEN .`、`findstr /s`、`rg --hidden / -u / --no-ignore`、`docker compose config`（無 `--no-interpolate`）、`docker inspect ... Env` 與含 `.env` 資料夾內的密鑰 `Grep` 查詢（同時保留 `Grep { pattern: ".env" }` 搜尋程式碼文字不誤擋，以及 `grep -r --exclude='.env*'` / `glob: "*.ts"` 放行）
-     - Git 讀檔命令：`git diff --no-index /dev/null .env`、`git show HEAD:.env`、`git grep KEY .env`
-3. **Git 暫存／提交／推送、防竄改與既有 Hook 無損串接（Agent + 原生 Git 雙鎖）**
-   - 支援非 ASCII／中文檔名（`core.quotepath=false`），攔截 `git add .env*`、全域 `git add .`、`git commit`（含 `-a` 與直接帶檔名）與 `git push`。
-   - 原生 `pre-push` 完整解析 Git stdin `<local_ref> <local_oid> <remote_ref> <remote_oid>`，支援檢查非 HEAD 分支推送信號並略過刪分支。
-   - **自動備份與串接**：`--project --git-hook` 會在安裝前備份既有 `pre-commit` / `pre-push` 為 `.pre-safeguard`（解除安裝時自動還原）；全域 `core.hooksPath` 通過安全檢查後也會自動串接該專案自己的 `.git/hooks/*`。
-   - 攔截 `--no-verify` / `-n`、`command git ...`、`git -c core.hooksPath=/dev/null`、`git config core.hooksPath` 竄改。
-4. **自我保護與遮蔽稽核日誌（Audit Log）**
-   - 阻擋 Agent 透過 `write_file` / `edit_file` / `apply_patch` 或 `rm` / `mv` / `sed` / `>` 修改本機**已安裝**的全域設定（含 `~/.claude/settings.json`、`~/.claude/settings.local.json`）以及任何專案內已安裝的 `.claude/`、`.agents/`、`.codex/`、`.grok/`、`.git/hooks/` 門禁檔案與 `.gitconfig` `hooksPath`（不影響本專案原始碼開發與 `install.mjs` 更新）。
-   - 每次攔截會以 JSONL 寫入遮蔽後摘要（不含原始密鑰）至 `~/.zack-ai-lab-safeguard/audit.jsonl`（超過 1 MB 自動輪替；可用 `SAFEGUARD_AUDIT=0` 停用）。
-5. **Fail-Closed 與誠實的安全邊界**
-   - 腳本內遇到空輸入、壞 JSON、未知格式、例外或 Git 異常一律明確回傳 `deny`。
-   - 移除檔名自我排除規則（任何檔名包含 `zack-ai-lab-safeguard.mjs` 仍受完整密鑰掃描）。
-   - 若宿主工具本身的外部設定檔損毀或 `node` 遺失導致 hook 無法啟動，多數 AI CLI 的使用者層 hook 仍採 fail-open；因此務必同時啟用**原生 Git 雙鎖（`--git-hook`）**與 `.gitignore`。
+1. **專案檔案**　`--gitignore` 會保留原有內容並補上缺少的規則。只有 `.env.example`、`.env.sample`、`.env.template`、`.env.dist` 這四個完整檔名享有環境檔例外，內容仍會掃描。已追蹤檔案不會因新增忽略規則而自動取消追蹤。
+2. **AI 工具**　`PreToolUse` 檢查讀寫、搜尋、修補檔來源與目的地、常見終端指令，以及已安裝的設定和腳本。檔案路徑會檢查符號連結與 Windows 目錄連結。搜尋可用 `*.ts`、`*.{ts,js}` 縮小範圍。空白、無法辨識、必要欄位缺失或標示已截斷的請求會被拒絕。
+3. **Git**　Agent 的 `git add` 預檢會依指定路徑檢查變動與未追蹤檔案。`pre-commit` 讀取暫存區每個新增或修改後的完整檔案，包含原來已存在的文字。`pre-push` 檢查提交訊息、附註標籤、合併結果和非目前分支。新遠端分支檢查可追溯的全部歷史，既有分支檢查 `remote..local`，刪除分支會略過。大型歷史可能較慢。無法讀取物件、無法驗證推送資料或 Git 清單超過 32 MiB 時會中止。Agent 預檢不接受 `--pathspec-from-file`。
+4. **本機稽核**　阻擋時嘗試寫入 `~/.zack-ai-lab-safeguard/audit.jsonl`，只保存時間、版本、協議、工具名稱和固定原因分類。檔案滿 1 MiB 時輪替，保留一份前檔。`SAFEGUARD_AUDIT=0` 可停用。稽核失敗不會改變攔截決定。
+5. **安全邊界**　工具只處理宿主實際送來且符合 matcher 的請求。終端語法、動態產生的程式、二進位檔、封裝檔、外部服務及自訂憑證格式都有偵測限制。當宿主未信任設定、找不到 Node.js 或 Hook 逾時，防護可能不會執行。建議同時使用原生 Git Hook 和伺服器端檢查。若疑似真實憑證已外洩，應先撤銷或輪替。
 
 ---
 
 ## 快速安裝與日常指令
 
-### 跨平台（Windows / macOS / Linux，推薦）
+選擇需要的範圍。全域模式會更新使用者層設定，專案模式會寫入指定的根目錄。兩種模式同時啟用時，同一個事件可能被多次檢查。
 
 ```bash
-# 一次安裝四平台 + 全域原生 Git 雙鎖（pre-commit + pre-push）
+# 全域安裝四個平台及原生 Git
 node scripts/install.mjs --global --git-hook
 
-# 單一專案安裝（適合團隊版控共享）
-node scripts/install.mjs --project /path/to/your-project --gitignore --git-hook
+# 或只安裝指定專案，依需求選擇平台
+node scripts/install.mjs --project /path/to/repo --platforms=antigravity,codex --gitignore --git-hook
 
-# 檢視版本 / 健康檢查 / 檢視最近攔截紀錄 / 獨立掃描任意資料夾
+# 唯讀檢查
 node scripts/install.mjs --version
 node scripts/install.mjs --status
+node scripts/install.mjs --status --project /path/to/repo
 node scripts/install.mjs --audit 20
-node hooks/zack-ai-lab-safeguard.mjs --scan /path/to/repo
 
-# 乾淨解除安裝（保留其他既有 hooks 與設定）
+# 按原安裝範圍移除，保留既有設定與 .gitignore
+node scripts/install.mjs --project /path/to/repo --platforms=antigravity,codex --uninstall --git-hook
 node scripts/install.mjs --global --uninstall --git-hook
 ```
 
-亦提供 npm scripts 捷徑：`npm test`、`npm run scan`、`npm run status`、`npm run audit`、`npm run install:global`。
+安裝預設會在寫入前執行核心驗證。`--home-dir <dir>` 將全域檔案導向隔離目錄，且不改動 Git 全域設定。`--status` 中的 `[INSTALLED]` 代表檔案和設定相符，宿主信任仍須在各平台查核。`[OUTDATED]` 表示舊版，`[DRIFT]` 表示設定、腳本或路徑不一致，`[INVALID]` 表示讀取或驗證設定失敗。
 
-### Windows PowerShell 包裝腳本
+專案 `--git-hook` 需在有 `.git` 目錄的主工作樹安裝，其他 linked worktree 共享其原生 Hook。原有 Hook 以 `.pre-safeguard` 備份，通過檢查後串接可執行檔，解除安裝時還原。若有其他 `core.hooksPath`、備份衝突或自行修改的安裝檔，請先比對原件。Git Hook 不會隨 clone 自動安裝。
+
+### 獨立掃描
+
+```bash
+node hooks/zack-ai-lab-safeguard.mjs --scan /path/to/repo
+node hooks/zack-ai-lab-safeguard.mjs --scan . --respect-gitignore --json
+```
+
+預設會檢查**包含已忽略檔在內**的文字內容。未追蹤且已忽略的敏感檔名不會單獨觸發警示。在 Git 工作樹內可加 `--respect-gitignore`，只掃描已追蹤檔和未被忽略的未追蹤檔。兩種模式都略過 `.git`、`node_modules`、連結目標、二進位與特殊檔，並回報統計。每個檔案最多列出六種規則，附首次命中的行號，不顯示密鑰片段。
+
+| 結束碼 | 意義 |
+| --- | --- |
+| `0` | 掃描完成，指定範圍內無命中 |
+| `1` | 發現敏感檔名或疑似密鑰 |
+| `2` | 掃描未完成，請查看 `errors`，即使已有命中仍回傳 `2` |
+
+### Windows PowerShell
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1 -AddGitGlobalHook
-powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 -TargetRepo "C:\path\to\your-project" -AddGitignore -AddGitHook
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-global.ps1 -AddGitGlobalHook
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-project.ps1 -TargetRepo "C:\path\to\repo" -AddGitignore -AddGitHook
 ```
 
 ---
@@ -126,7 +127,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 -TargetRe
 
 ```bash
 npm test
-# 或 node tests/verify-safeguard.mjs
+npm run scan
 ```
 
-涵蓋四平台協議、全部密鑰前綴與 Shannon entropy 濾除、全部紅隊繞過向量（含管線、`$(...)`、PowerShell `-EncodedCommand`、`.*`、多層大括號、`os.getenv`、`git diff --no-index` / `git show HEAD:.env`）、符號連結解析、已安裝檔案自我保護、非 HEAD 分支 `pre-push` stdin 解析、`--scan` 獨立掃描、`--status` / `--audit` / `--uninstall` 生命週期與延遲基準測試（median < 250ms）。
+`npm test` 依序執行 `tests/verify-safeguard.mjs` 和 Node.js 的 `*.test.mjs` 測試。使用合成資料與暫存倉庫，包含安裝、還原、實際 Git Hook 和單次啟動延遲中位數低於 250 ms 的檢查。檔案符號連結測試在作業系統不允許時會明示略過。測試使用 `git hook run --to-stdin` 與 SHA-256 倉庫功能。

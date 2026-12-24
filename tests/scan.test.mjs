@@ -31,6 +31,21 @@ test('large and UTF-16 text, line numbers and rule deduplication work across buf
   }
 });
 
+test('a read boundary does not turn a longer identifier or partial example into a credential', (t) => {
+  const dir = fixture(t);
+  const sample = '`postgres://' + 'user:pass@host`';
+  const atBoundary = (value, cut) => ' '.repeat(128 * 1024 - cut) + value + '\n';
+  fs.writeFileSync(path.join(dir, 'long.txt'), atBoundary(synthetic + 'suffix', synthetic.length));
+  fs.writeFileSync(path.join(dir, 'example.md'), atBoundary(sample, sample.length - 1));
+  fs.writeFileSync(path.join(dir, 'overlap.md'), atBoundary(sample, 8193) + ' '.repeat(8193));
+  assert.equal(scan(dir, 0).findings.length, 0);
+
+  fs.writeFileSync(path.join(dir, 'end.txt'), atBoundary(synthetic, synthetic.length).trimEnd());
+  fs.writeFileSync(path.join(dir, 'next.txt'), atBoundary(synthetic, synthetic.length));
+  const out = scan(dir, 1);
+  assert.deepEqual(out.findings.map((f) => f.file).sort(), ['end.txt', 'next.txt']);
+});
+
 test('partial or invalid scans have distinct exit status and structured diagnostics', (t) => {
   const dir = fixture(t);
   const file = path.join(dir, 'file');
@@ -112,6 +127,26 @@ test('vendor fixtures, private keys and password URIs use the intended classific
     assert.ok(out.findings.some((f) => f.file === i + '.txt' && f.rule === rule), rule);
   });
   assert.ok(!JSON.stringify(out).includes(chars));
+});
+
+test('only the inline database URI template is exempt, including next to another URI', (t) => {
+  const dir = fixture(t);
+  const sample = 'postgres://' + 'user:pass@host';
+  const inline = (uri) => '`' + uri + '`';
+  fs.writeFileSync(path.join(dir, 'guide.md'), inline(sample) + '、`redis://...`');
+  assert.equal(scan(dir, 0).findings.length, 0);
+
+  const cases = [
+    sample,
+    inline(sample + '.example.com'),
+    inline(sample.replace('pass', 'other')),
+    inline(sample.replace('user', 'admin')),
+    inline(sample) + '、' + inline(sample + ':5432/db'),
+  ];
+  cases.forEach((value, i) => fs.writeFileSync(path.join(dir, i + '.md'), value));
+  const out = scan(dir, 1);
+  assert.deepEqual(out.findings.map((f) => f.file).sort(), cases.map((_, i) => i + '.md'));
+  assert.ok(out.findings.every((f) => f.rule === 'Database URI with Embedded Password'));
 });
 
 test('explicit placeholders, public keys, runtime references and examples are safe', (t) => {

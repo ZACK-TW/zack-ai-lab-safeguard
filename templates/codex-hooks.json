@@ -7,8 +7,9 @@
           {
             "type": "command",
             "command": "node \"$(git rev-parse --show-toplevel)/.codex/hooks/zack-ai-lab-safeguard.mjs\" --platform=codex",
+            "commandWindows": "node -e \"const root=require('node:child_process').execFileSync('git',['rev-parse','--show-toplevel'],{encoding:'utf8'}).trim();import(require('node:url').pathToFileURL(root+'/.codex/hooks/zack-ai-lab-safeguard.mjs'))\" -- --platform=codex",
             "timeout": 15,
-            "statusMessage": "安全門禁 v3.1 檢查中..."
+            "statusMessage": "安全門禁 v3.2 檢查中..."
           }
         ]
       }

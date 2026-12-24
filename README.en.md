@@ -1,10 +1,10 @@
-# zack-ai-lab-safeguard v3.1 — Security Gate
+# zack-ai-lab-safeguard v3.2 — Security Gate
 
-> [繁體中文](./README.md) | **English**
+> [繁體中文](./README.md) | **English** | [Release notes](./CHANGELOG.md)
 
-> **`.env` secret isolation · Multi-platform AI Agent `PreToolUse` & native Git (`pre-commit` + `pre-push`) belt-and-braces hard blocking**
->
-> A zero-dependency security gate written in pure Node.js. One single core script works natively across **Antigravity**, **Claude Code**, **OpenAI Codex CLI**, **Grok Build**, and **native Git (`pre-commit` + `pre-push`)** — complete with a standalone repository scanner (`--scan`), self-protection for installed hook files, and a redacted local audit log (`--audit`).
+One dependency-free Node.js script checks AI tool requests, Git commits and outgoing changes. It also scans directories on demand. Use Node.js 18 or later and a Git version that supports `--diff-merges=first-parent`. Run `npm test` and `npm run scan` from the repository. No dependency installation is required.
+
+**Upgrading an existing installation** starts with `node scripts/install.mjs --status`. Updating the checkout leaves installed copies unchanged. Repeat the installation for the original scope and review hook trust in each host.
 
 ---
 
@@ -12,11 +12,11 @@
 
 | Platform | Global Config Path | Project Config Path | Protocol Compatibility |
 | :--- | :--- | :--- | :--- |
-| **Antigravity** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | `toolCall` protocol (including `view_file_outline` / `view_code_item`), strict protojson output |
-| **Claude Code** | `~/.claude/settings.json` | `.claude/settings.json` | `tool_name` / `tool_input` (`Bash` / `PowerShell` / `pwsh` / `Read` / `Write` / `Edit` / `MultiEdit` / `Grep` / `Glob`), standard `hookSpecificOutput` response |
-| **OpenAI Codex CLI** | `~/.codex/hooks.json` | `.codex/hooks.json` | Supports `Bash` / `shell` (both string and array commands), `apply_patch`, and aligned tool names; run `/hooks` inside Codex once to trust and activate |
-| **Grok Build** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | Handles both camelCase (`toolName`/`toolInput`) and snake_case; project-level hooks require `/hooks-trust` or `--trust` |
-| **Native Git Double-Lock** | `git config --global core.hooksPath` | `.git/hooks/{pre-commit,pre-push}` | Independent last line of defence outside any AI tool; `pre-push` parses Git's stdin ref updates (including non-HEAD branches, whilst skipping branch deletions) |
+| **[Antigravity](https://antigravity.google/docs/hooks/)** | `~/.gemini/config/hooks.json` | `.agents/hooks.json` | Reads `toolCall.name` and `args`, returns `decision` and recognises current and legacy tool names. |
+| **[Claude Code](https://code.claude.com/docs/en/hooks)** | `~/.claude/settings.json` | `.claude/settings.json` | Checks Bash, PowerShell, file edits, reads and searches. Project commands use `CLAUDE_PROJECT_DIR`. |
+| **[OpenAI Codex CLI](https://developers.openai.com/codex/hooks/)** | `$CODEX_HOME/hooks.json` or `~/.codex/hooks.json` by default | `.codex/hooks.json` | Checks `tool_input.command` for `Bash` and `apply_patch`. Review changed hooks in `/hooks` before use. |
+| **[Grok Build](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/custom-hooks.md)** | `~/.grok/hooks/zack-ai-lab-safeguard.json` | `.grok/hooks/zack-ai-lab-safeguard.json` | Supports `toolName`, `tool_name`, `run_terminal_cmd` and `search_replace`. Project hooks require trust, for example via `/hooks-trust`. |
+| **[Native Git](https://git-scm.com/docs/githooks)** | `git config --global core.hooksPath` | `.git/hooks/{pre-commit,pre-push}` | Checks the index and each ref update supplied on standard input by Git. |
 
 ---
 
@@ -39,76 +39,75 @@ zack-ai-lab-safeguard/
 │   ├── .gitignore                     # Standard .env and private key isolation template
 │   └── .env.example                   # Safe placeholder env template (LINE / n8n / AI keys)
 ├── scripts/
-│   ├── install.mjs                    # Cross-platform installer, status checker, audit viewer & uninstaller
-│   ├── install-global.ps1             # Windows PowerShell global install wrapper
-│   └── install-project.ps1            # Windows PowerShell per-project install wrapper
+│   ├── install.mjs                    # Installation, status, audit and removal
+│   ├── install-files.mjs              # Ownership checks, preflight and rollback
+│   ├── install-global.ps1             # Global Windows installer
+│   └── install-project.ps1            # Project Windows installer
+├── CHANGELOG.md                       # Release notes and upgrade details
 └── tests/
-    └── verify-safeguard.mjs           # Automated red-team verification & latency test suite
+    ├── verify-safeguard.mjs           # Core checks and startup latency
+    └── *.test.mjs                     # Protocol, command, Git, install, scan and version tests
 ```
 
 ---
 
-## Five-Layer Defence & Honest Security Boundaries
+## Coverage and limits
 
-1. **Static `.gitignore` Isolation (Repository Layer)**
-   - Keeps `.env`, `.env.*`, `*.env`, private keys (`*.pem`, `*.key`, `id_rsa`, `id_ed25519`), and cloud credentials out of version control, whilst explicitly allowing safe templates (`.env.example`, `.env.sample`, `.env.template`, `.env.dist`).
-2. **`.env` & Anti-Bypass Isolation (Agent `PreToolUse` Layer)**
-   - Guards file read/write/search tools and resolves symlinks on disc via `fs.realpathSync` so an alias pointing at `.env` cannot slip through.
-   - Uses quote-aware command splitting, single-pipe splitting (`splitPipeParts`), and command-substitution unwrapping (`$(...)` and backticks, whilst ignoring harmless single-quoted literals such as `'$(env)'`).
-   - Blocks common and red-team bypass techniques:
-     - Globs, dotfile wildcards & multi-group brace expansion: `cat .env*`, `cat .en?`, `cat *.env`, `cat .*`, `cat {.,src}/{.env,a.js}`, `glob: "*.{env,json}"`
-     - Quote, backslash & ANSI-C obfuscation: `cat .e'n'v`, `cat .e"n"v`, `cat \.env`, `cat $'\x2e\x65\x6e\x76'`
-     - Nested subshells & PowerShell encoded commands: `bash -c "cd . ; cat .env"`, `sh -c "true | git push"`, `powershell -EncodedCommand ...`, `pwsh -ec ...`
-     - Environment dumps & piped exfiltration: `env`, `echo ok | env`, `echo $(env)`, `echo y | git commit --no-verify`, `python -c "print(os.getenv('LINE_CHANNEL_ACCESS_TOKEN'))"`, `node -e "console.log(process.env)"` (whilst allowing `process.env.NODE_ENV`, `env NODE_ENV=production npm run build`, and `ls -la .*`)
-     - Inline string-concatenation reads & shell file-write scanning: `fs.readFileSync('.e'+'nv')`, `open('.env' + '.local')`, `echo "k='n8n_api_...'" > config.js`
-     - Indirect secret reads: `grep -r TOKEN .`, `findstr /s`, `rg --hidden / -u / --no-ignore`, `docker compose config` (without `--no-interpolate`), `docker inspect ... Env`, and secret `Grep` searches inside folders containing `.env` (whilst allowing `Grep { pattern: ".env" }` as a literal code search, `grep -r --exclude='.env*'`, and `glob: "*.ts"`)
-     - Git file-reading commands: `git diff --no-index /dev/null .env`, `git show HEAD:.env`, `git grep KEY .env`
-3. **Git Staging, Commit, Push, Anti-Tampering & Non-Destructive Hook Chaining (Agent + Native Git Double-Lock)**
-   - Handles non-ASCII paths cleanly (`core.quotepath=false`) and intercepts `git add .env*`, blanket `git add .`, `git commit` (including `-a` and direct positional files such as `git commit secret.js -m "..."`), and `git push`.
-   - Native `pre-push` parses Git's stdin `<local_ref> <local_oid> <remote_ref> <remote_oid>` lines, catching secrets on non-HEAD branches and inspecting all unpushed commits (`HEAD --not --remotes`) on first push.
-   - **Backup & chaining**: `--project --git-hook` backs up any pre-existing `pre-commit` / `pre-push` hook to `.pre-safeguard` (automatically restored on `--uninstall`); the global `core.hooksPath` shim also chains each repository's own local `.git/hooks/*` hook once the safeguard check passes.
-   - Blocks `--no-verify` / `-n`, `command git ...` wrappers, `git -c core.hooksPath=/dev/null`, and `git config core.hooksPath` tampering (whilst allowing read-only `git config --global --get core.hooksPath`).
-4. **Self-Protection & Redacted Local Audit Log**
-   - Prevents an agent from modifying or deleting your **installed** global configs (including `~/.claude/settings.json` and `~/.claude/settings.local.json`), project-level `.claude/`, `.agents/`, `.codex/`, `.grok/`, and `.git/hooks/` safeguard files, or `.gitconfig` `hooksPath` via `write_file` / `edit_file` / `apply_patch` or `rm` / `mv` / `sed` / `>` (without getting in the way of editing the source repository or running `install.mjs`).
-   - Every blocked action is logged as a redacted one-line JSONL entry (no raw secrets ever written) in `~/.zack-ai-lab-safeguard/audit.jsonl`, with automatic rotation at 1 MB (set `SAFEGUARD_AUDIT=0` to disable).
-5. **Fail-Closed Behaviour — and Being Straight About Its Limits**
-   - Empty stdin, malformed JSON, unrecognised payload shapes, unexpected runtime exceptions, or failed Git queries all return an explicit `deny`.
-   - There is no filename self-exclusion backdoor: any file named `zack-ai-lab-safeguard.mjs` is scanned just like any other file.
-   - **Honest boundary**: if a host tool's external config is corrupted or `node` is missing so the hook never launches in the first place, user-level AI CLI hooks generally fail open by design. That is precisely why pairing this with the **native Git double-lock (`--git-hook`)** and `.gitignore` gives you proper belt-and-braces protection.
+1. **Project files** — `--gitignore` preserves local entries and adds missing rules. Only the exact filenames `.env.example`, `.env.sample`, `.env.template` and `.env.dist` are exempt from the environment filename check. Their contents are still inspected. Adding an ignore rule leaves previously tracked files in Git.
+2. **AI tools** — `PreToolUse` checks file access, searches, both ends of a patch, common shell commands and changes to installed controls. Checks account for symbolic links and Windows directory junctions. Use `*.ts` or `*.{ts,js}` to narrow a search. Empty, unrecognised, incomplete or explicitly truncated requests are denied.
+3. **Git** — The agent previews `git add` using selected changes and untracked files. `pre-commit` checks complete added or modified staged files, including pre-existing text. `pre-push` checks commit messages, annotated tags, merge results and non-HEAD refs. It checks the reachable history of new refs and `remote..local` for existing refs, skipping deletions. Large histories can take time. Unreadable objects, invalid updates or Git metadata over 32 MiB stop the check. The agent preview rejects `--pathspec-from-file`.
+4. **Local audit** — Blocked events write a timestamp, version, protocol, tool and fixed reason category to `~/.zack-ai-lab-safeguard/audit.jsonl`. Rotation at 1 MiB keeps one previous file. Set `SAFEGUARD_AUDIT=0` to disable logging. Log failures leave blocking decisions intact.
+5. **Limits** — Coverage depends on which matching events the host actually sends. Shell syntax, dynamically generated code, binary data, archives, external services and custom credential formats have detection limits. Untrusted hooks, a missing Node.js runtime or a timeout can leave a tool call unchecked. Pair the hooks with server-side checks. Revoke or rotate exposed credentials.
 
 ---
 
-## Quick Start & Everyday Commands
+## Installation and daily use
 
-### Cross-Platform (Windows / macOS / Linux — Recommended)
+Choose the required scope. Global installation changes user settings. Project installation writes to the selected root. Installing both can trigger more than one check for a single event.
 
 ```bash
-# Install across all 4 platforms + global native Git double-lock (pre-commit + pre-push)
+# Install all four platforms and native Git globally
 node scripts/install.mjs --global --git-hook
 
-# Install into a single repository (ideal for sharing with a team via Git)
-node scripts/install.mjs --project /path/to/your-project --gitignore --git-hook
+# Or install selected platforms in a single repository
+node scripts/install.mjs --project /path/to/repo --platforms=antigravity,codex --gitignore --git-hook
 
-# Check version / installation health / recent blocked events / scan any folder
+# Read-only checks
 node scripts/install.mjs --version
 node scripts/install.mjs --status
+node scripts/install.mjs --status --project /path/to/repo
 node scripts/install.mjs --audit 20
-node hooks/zack-ai-lab-safeguard.mjs --scan /path/to/repo
 
-# Tidy removal (preserves all your other existing hooks and settings)
+# Remove the matching installation, preserving other settings and .gitignore
+node scripts/install.mjs --project /path/to/repo --platforms=antigravity,codex --uninstall --git-hook
 node scripts/install.mjs --global --uninstall --git-hook
 ```
 
-Handy npm scripts are also wired up: `npm test`, `npm run scan`, `npm run status`, `npm run audit`, and `npm run install:global`.
+The installer runs core verification before writing by default. Use `--home-dir <dir>` to isolate global installation files and leave global Git configuration alone. `[INSTALLED]` describes matching local files and configuration. Check trust in the host separately. `[OUTDATED]` indicates an older version, `[DRIFT]` a file, command or path mismatch, and `[INVALID]` an unreadable or invalid configuration.
 
-### Windows PowerShell Wrappers
+Install project `--git-hook` in the primary working tree with a `.git` directory. Linked worktrees share its native hooks. Existing hooks are backed up to `.pre-safeguard`. Executable hooks run after the check and the originals are restored on removal. Review any competing `core.hooksPath`, backup collisions or local edits before retrying. A clone needs its own native hook installation.
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\install-global.ps1 -AddGitGlobalHook
-powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 -TargetRepo "C:\path\to\your-project" -AddGitignore -AddGitHook
+### Standalone scanning
+
+```bash
+node hooks/zack-ai-lab-safeguard.mjs --scan /path/to/repo
+node hooks/zack-ai-lab-safeguard.mjs --scan . --respect-gitignore --json
 ```
 
-> Both installation and removal use idempotent JSON merging, so your existing hooks and settings stay untouched.
+The default scan inspects text **including ignored files**. An ignored untracked filename alone does not trigger a finding. Inside a Git worktree, `--respect-gitignore` limits content checks to tracked and non-ignored untracked files. Both modes skip `.git`, `node_modules`, link targets, binary and special files, with counts for each category. Results show the first matching line for up to six distinct rules per file. Credential values are fully redacted.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Scan completed with no findings in scope |
+| `1` | Sensitive filenames or suspected secrets detected |
+| `2` | Scan incomplete. Inspect `errors` even if some findings were returned. |
+
+### Windows PowerShell
+
+```powershell
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-global.ps1 -AddGitGlobalHook
+powershell -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\install-project.ps1 -TargetRepo "C:\path\to\repo" -AddGitignore -AddGitHook
+```
 
 ---
 
@@ -124,11 +123,11 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-project.ps1 -TargetRe
 
 ---
 
-## Running the Verification Suite
+## Running the verification suite
 
 ```bash
 npm test
-# or: node tests/verify-safeguard.mjs
+npm run scan
 ```
 
-Verifies all 4 platform protocols, every secret pattern and Shannon entropy filter, all red-team bypass vectors (pipes, `$(...)`, PowerShell `-EncodedCommand`, `.*`, multi-group braces, `os.getenv`, `git diff --no-index`, `git show HEAD:.env`), symlink realpath resolution, installed-hook self-protection, non-HEAD `pre-push` stdin handling, standalone `--scan`, `--version` / `--status` / `--audit` / `--uninstall` lifecycle flows, and median hook latency (< 250 ms; measured ~50 ms on Windows).
+`npm test` runs `tests/verify-safeguard.mjs` followed by the Node.js `*.test.mjs` suite. Synthetic fixtures and temporary repositories exercise installation, restoration, live Git hooks and a median startup budget below 250 ms. Systems without permission to create file symlinks report that test as skipped. The tests use `git hook run --to-stdin` and SHA-256 repositories.

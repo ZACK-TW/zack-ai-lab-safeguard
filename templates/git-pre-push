@@ -1,17 +1,17 @@
 #!/bin/sh
-# zack-ai-lab-safeguard v3.1 — Native Git pre-push hard gate (Fail-Closed + Hook Chaining)
+# zack-ai-lab-safeguard v3.2 — Native Git pre-push hard gate (Fail-Closed + Hook Chaining)
 # Runs independently of Antigravity / Claude Code / Codex / Grok Build.
 
 SCRIPT_PATH="$(dirname "$0")/zack-ai-lab-safeguard.mjs"
 HOOK_SCOPE="__SAFEGUARD_HOOK_SCOPE__"
 
 if ! command -v node >/dev/null 2>&1; then
-  echo "🔒 [安全門禁 v3.1] Fail-Closed：找不到 node，無法執行推送前密鑰檢查，已中止 push。" >&2
+  echo "🔒 [安全門禁 v3.2] Fail-Closed：找不到 node，無法執行推送前密鑰檢查，已中止 push。" >&2
   exit 1
 fi
 
 if [ ! -f "$SCRIPT_PATH" ]; then
-  echo "🔒 [安全門禁 v3.1] Fail-Closed：找不到門禁腳本 $SCRIPT_PATH，已中止 push。" >&2
+  echo "🔒 [安全門禁 v3.2] Fail-Closed：找不到門禁腳本 $SCRIPT_PATH，已中止 push。" >&2
   exit 1
 fi
 

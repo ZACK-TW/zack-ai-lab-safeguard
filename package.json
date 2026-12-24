@@ -1,6 +1,6 @@
 {
   "name": "zack-ai-lab-safeguard",
-  "version": "3.1.0",
+  "version": "3.2.0",
   "description": "Zero-dependency security gate for Antigravity, Claude Code, Codex CLI, Grok Build, and native Git (pre-commit + pre-push).",
   "type": "module",
   "license": "Apache-2.0",

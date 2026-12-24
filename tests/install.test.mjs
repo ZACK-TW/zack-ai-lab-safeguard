@@ -201,6 +201,14 @@ test('project commands run from a nested directory, and Antigravity from its con
   const command = json(path.join(agent, 'hooks.json'))[name].PreToolUse[0].hooks[0].command;
   const input = { toolCall: { name: 'read_file', args: { Path: '.env' } }, cwd: sub };
   assert.equal(JSON.parse(ok(run(agent, sh, ['-c', command], JSON.stringify(input)))).decision, 'deny');
+  if (process.platform === 'win32') {
+    const { commandWindows } = json(path.join(dir, '.codex/hooks.json')).hooks.PreToolUse[0].hooks[0];
+    const payload = { cwd: sub, tool_name: 'apply_patch', tool_input: { command: '*** Add File: .env\n+x' } };
+    for (const [bin, args] of [['cmd.exe', ['/d', '/c']], ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command']]]) {
+      const result = run(sub, bin, [...args, commandWindows], JSON.stringify(payload));
+      assert.equal(JSON.parse(ok(result)).hookSpecificOutput.permissionDecision, 'deny', bin);
+    }
+  }
 });
 
 test('global and project shims preserve arguments, ref input, failure status and executable backups', (t) => {

@@ -20,6 +20,7 @@ export function fixture(t) {
 export function run(cwd, bin, args, input = '', env = {}) {
   const result = spawnSync(bin, args, {
     cwd, encoding: 'utf8', input, env: { ...process.env, ...env }, windowsHide: true,
+    windowsVerbatimArguments: bin === 'cmd.exe',
     timeout: 30_000, maxBuffer: 8 * 1024 * 1024,
   });
   if (result.error) throw result.error;
