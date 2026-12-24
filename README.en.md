@@ -1,6 +1,6 @@
 # zack-ai-lab-safeguard v3.0 — Security Gate
 
-> [繁體中文](./README.md) | **English (UK)**
+> [繁體中文](./README.md) | **English**
 
 > **`.env` secret isolation · Multi-platform AI Agent `PreToolUse` & native Git (`pre-commit` + `pre-push`) belt-and-braces hard blocking**
 >
@@ -26,7 +26,7 @@
 zack-ai-lab-safeguard/
 ├── package.json                       # npm test / scan / status / audit / install:global scripts
 ├── README.md                          # Traditional Chinese documentation (繁體中文)
-├── README.en-GB.md                    # British English documentation (English, UK)
+├── README.en.md                       # English documentation
 ├── hooks.json                         # Antigravity PreToolUse configuration
 ├── hooks/
 │   └── zack-ai-lab-safeguard.mjs      # Unified 4-platform + native Git + standalone scanner engine (zero dependencies)

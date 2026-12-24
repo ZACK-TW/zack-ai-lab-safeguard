@@ -1,6 +1,6 @@
 # zack-ai-lab-safeguard v3.0 — 安全門禁
 
-> **繁體中文** | [English (UK)](./README.en-GB.md)
+> **繁體中文** | [English](./README.en.md)
 
 > **`.env` 密鑰隔離 · 多平台 AI Agent `PreToolUse` 與原生 Git（`pre-commit` + `pre-push`）雙鎖硬攔截**
 >
@@ -26,7 +26,7 @@
 zack-ai-lab-safeguard/
 ├── package.json                       # npm test / scan / status / audit / install:global 指令
 ├── README.md                          # 繁體中文說明文件
-├── README.en-GB.md                    # 英國英文說明文件（English, UK）
+├── README.en.md                       # English 說明文件
 ├── hooks.json                         # Antigravity PreToolUse 設定
 ├── hooks/
 │   └── zack-ai-lab-safeguard.mjs      # 跨四平台 + 原生 Git + 獨立掃描核心引擎（零外部依賴）
