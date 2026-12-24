@@ -28,6 +28,7 @@ const TEMPLATE_GIT_PRE_PUSH = path.join(ROOT_DIR, 'templates', 'git-pre-push');
 const VERIFY_SCRIPT = path.join(ROOT_DIR, 'tests', 'verify-safeguard.mjs');
 
 const ALL_PLATFORMS = ['antigravity', 'claude', 'codex', 'grok'];
+const SAFEGUARD_VERSION = 'v3.0';
 const CODEX_MATCHER =
   '^(Bash|shell|shell_command|exec_command|local_shell|run_shell_command|apply_patch|patch|read_file|view_file|write_file|edit_file|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|grep_search|find_by_name)$';
 const CLAUDE_MATCHER = 'Bash|Read|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob';
@@ -161,7 +162,7 @@ function installGlobal(platforms, addGitHook, homeDirOverride) {
         command: `node "${toPosix(dstScript)}" --platform=codex`,
         timeoutKey: 'timeout_sec',
         timeoutVal: 15,
-        statusMessage: '安全門禁檢查中...',
+        statusMessage: `安全門禁 ${SAFEGUARD_VERSION} 檢查中...`,
       });
       console.log(`[OK] Codex CLI 已安裝：${dstJson}（提示：開啟 Codex 後執行 /hooks 信任即啟用）`);
     } else if (p === 'grok') {
@@ -240,7 +241,7 @@ function installProject(targetRepo, platforms, addGitignore, addGitHook) {
         command: 'node .codex/hooks/zack-ai-lab-safeguard.mjs --platform=codex',
         timeoutKey: 'timeout_sec',
         timeoutVal: 15,
-        statusMessage: '安全門禁檢查中...',
+        statusMessage: `安全門禁 ${SAFEGUARD_VERSION} 檢查中...`,
       });
       console.log(`[OK] Codex CLI（專案）：${dstJson}`);
     } else if (p === 'grok') {
@@ -447,7 +448,7 @@ function printStatus(homeDirOverride) {
     },
   ];
 
-  console.log(`zack-ai-lab-safeguard 安裝狀態檢查（${home}）\n`);
+  console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION} 安裝狀態檢查（${home}）\n`);
   for (const c of checks) {
     const okCfg = c.configured();
     const okScript = fs.existsSync(c.scriptPath);
@@ -469,7 +470,7 @@ function printStatus(homeDirOverride) {
 function printAudit(homeDirOverride, limit = 20) {
   const home = homeDirOverride ? path.resolve(homeDirOverride) : os.homedir();
   const auditFile = path.join(home, '.zack-ai-lab-safeguard', 'audit.jsonl');
-  console.log(`zack-ai-lab-safeguard 攔截稽核紀錄（${auditFile}）\n`);
+  console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION} 攔截稽核紀錄（${auditFile}）\n`);
   if (!fs.existsSync(auditFile)) {
     console.log('[INFO] 尚無攔截紀錄。');
     return;
@@ -506,7 +507,9 @@ function parseArgs(argv) {
 
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === '--status') {
+    if (a === '--version' || a === '-v') {
+      opts.mode = 'version';
+    } else if (a === '--status') {
       opts.mode = 'status';
     } else if (a === '--audit') {
       opts.mode = 'audit';
@@ -561,9 +564,10 @@ function main() {
   if (!opts.mode) {
     console.log(
       [
-        'zack-ai-lab-safeguard 跨平台安裝／管理工具（Windows / macOS / Linux）',
+        `zack-ai-lab-safeguard ${SAFEGUARD_VERSION} 跨平台安裝／管理工具（Windows / macOS / Linux）`,
         '',
         '用法：',
+        '  node scripts/install.mjs --version',
         '  node scripts/install.mjs --global [--platforms=antigravity,claude,codex,grok] [--git-hook]',
         '  node scripts/install.mjs --project <repoPath> [--platforms=...] [--gitignore] [--git-hook]',
         '  node scripts/install.mjs --status [--home-dir <dir>]',
@@ -575,6 +579,10 @@ function main() {
     process.exit(1);
   }
 
+  if (opts.mode === 'version') {
+    console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION}`);
+    return;
+  }
   if (opts.mode === 'status') {
     printStatus(opts.homeDir);
     return;

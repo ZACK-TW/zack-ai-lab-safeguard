@@ -1493,7 +1493,22 @@ try {
     fs.rmSync(auditHome, { recursive: true, force: true });
   }
 
-  // 14) Performance latency benchmark (10 invocations, median < 250ms)
+  // 14) Version CLI & deny banner branding check
+  total++;
+  const vHook = spawnSync(process.execPath, [hookScriptPath, '--version'], { encoding: 'utf8' });
+  const vInst = spawnSync(process.execPath, [installerScriptPath, '--version'], { encoding: 'utf8' });
+  const denySample = runHook({ toolCall: { name: 'read_file', args: { Path: '/x/.env' } } });
+  const verOk =
+    vHook.status === 0 &&
+    vHook.stdout.trim() === 'zack-ai-lab-safeguard v3.0' &&
+    vInst.status === 0 &&
+    vInst.stdout.trim() === 'zack-ai-lab-safeguard v3.0' &&
+    String(denySample.reason || '').includes('[安全門禁 v3.0]');
+  if (verOk) passed++;
+  console.log(`${verOk ? 'PASS' : 'FAIL'} | [Version] --version CLI & [安全門禁 v3.0] banner verified`);
+  if (!verOk) console.log('  DETAIL:', { hook: vHook.stdout.trim(), inst: vInst.stdout.trim(), reason: denySample.reason });
+
+  // 15) Performance latency benchmark (10 invocations, median < 250ms)
   total++;
   const latencies = [];
   const benchPayload = JSON.stringify({

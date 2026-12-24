@@ -8,7 +8,7 @@
             "type": "command",
             "command": "node .codex/hooks/zack-ai-lab-safeguard.mjs --platform=codex",
             "timeout_sec": 15,
-            "statusMessage": "安全門禁檢查中..."
+            "statusMessage": "安全門禁 v3.0 檢查中..."
           }
         ]
       }

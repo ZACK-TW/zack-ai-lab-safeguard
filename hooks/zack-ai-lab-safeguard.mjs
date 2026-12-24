@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * zack-ai-lab-safeguard (Antigravity + Claude Code + Codex CLI + Grok Build + Native Git / 安全門禁)
+ * zack-ai-lab-safeguard v3.0 (Antigravity + Claude Code + Codex CLI + Grok Build + Native Git / 安全門禁)
  * - 4-platform PreToolUse auto-detection: Antigravity, Claude Code, Codex CLI, Grok Build
  * - .env & sensitive key file / glob / brace / quote / escape / ANSI-C / EncodedCommand / symlink isolation
  * - Secret scanning: LINE, n8n (prefix + JWT payload), xAI Grok, OpenAI, Anthropic, Google/Gemini/OAuth,
@@ -15,6 +15,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+const SAFEGUARD_VERSION = 'v3.0';
 
 const SAFE_ENV_SUFFIXES = new Set([
   'example',
@@ -213,6 +215,7 @@ function appendAuditLog({ protocol, tool, reason }) {
     const firstLine = String(reason || '').split(/\r?\n/)[0].slice(0, 240);
     const entry = JSON.stringify({
       ts: new Date().toISOString(),
+      version: SAFEGUARD_VERSION,
       protocol: protocol || activeProtocol,
       tool: tool || activeToolName,
       reason: firstLine,
@@ -954,7 +957,7 @@ function checkShellSecretAccess(segment, baseDir) {
     ) ||
     /^env(?:\s+(?:-[0u]|--null)|\s*[|>]|$)/i.test(trimmed)
   ) {
-    return '🔒 [安全門禁] 禁止傾印系統環境變數清單（可能暴露密鑰）。請改用具體的非敏感變數檢查。';
+    return '🔒 [安全門禁 v3.0] 禁止傾印系統環境變數清單（可能暴露密鑰）。請改用具體的非敏感變數檢查。';
   }
 
   // 2. Block direct printing/exfiltration of sensitive environment variables (e.g. `echo $LINE_TOKEN`, `Write-Output $env:N8N_API_KEY`)
@@ -966,7 +969,7 @@ function checkShellSecretAccess(segment, baseDir) {
       trimmed
     )
   ) {
-    return '🔒 [安全門禁] 禁止透過終端機輸出或傳送敏感密鑰環境變數。';
+    return '🔒 [安全門禁 v3.0] 禁止透過終端機輸出或傳送敏感密鑰環境變數。';
   }
 
   // 3. Block runtime script environment dumps & secret key lookups (node/python/ruby/perl/php)
@@ -978,14 +981,14 @@ function checkShellSecretAccess(segment, baseDir) {
       /\bos\.environ\.(?:copy|items|values)\s*\(/i.test(trimmed) ||
       /\bos\.environ(?![.\[\w])/.test(trimmed)
     ) {
-      return '🔒 [安全門禁] 禁止透過腳本傾印完整環境變數（process.env / os.environ）。請僅讀取單一非敏感設定鍵。';
+      return '🔒 [安全門禁 v3.0] 禁止透過腳本傾印完整環境變數（process.env / os.environ）。請僅讀取單一非敏感設定鍵。';
     }
     if (
       /(?:process\.env|os\.environ(?:\.get)?|os\.getenv)\s*(?:\.\s*|[\[(]\s*["'])[A-Z0-9_]*(?:KEY|SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)[A-Z0-9_]*/i.test(
         trimmed
       )
     ) {
-      return '🔒 [安全門禁] 禁止透過腳本讀取或輸出敏感密鑰環境變數。';
+      return '🔒 [安全門禁 v3.0] 禁止透過腳本讀取或輸出敏感密鑰環境變數。';
     }
   }
 
@@ -994,10 +997,10 @@ function checkShellSecretAccess(segment, baseDir) {
   for (const rm of redirMatches) {
     const target = tokenizeSegment(rm[1])[0] || rm[1];
     if (isSecretFilePath(target, { allowGlobs: true })) {
-      return `🔒 [安全門禁] 禁止透過重導向讀寫敏感密鑰檔案「${target}」。`;
+      return `🔒 [安全門禁 v3.0] 禁止透過重導向讀寫敏感密鑰檔案「${target}」。`;
     }
     if (isProtectedSafeguardInstallPath(target, baseDir)) {
-      return `🔒 [安全門禁] 自我保護：禁止透過終端機覆寫已安裝的安全門禁檔案「${target}」。`;
+      return `🔒 [安全門禁 v3.0] 自我保護：禁止透過終端機覆寫已安裝的安全門禁檔案「${target}」。`;
     }
   }
 
@@ -1009,7 +1012,7 @@ function checkShellSecretAccess(segment, baseDir) {
   ) {
     for (const tok of tokenizeSegment(trimmed)) {
       if (isProtectedSafeguardInstallPath(tok, baseDir)) {
-        return `🔒 [安全門禁] 自我保護：禁止透過終端機刪除或竄改已安裝的安全門禁檔案「${tok}」。`;
+        return `🔒 [安全門禁 v3.0] 自我保護：禁止透過終端機刪除或竄改已安裝的安全門禁檔案「${tok}」。`;
       }
     }
   }
@@ -1019,7 +1022,7 @@ function checkShellSecretAccess(segment, baseDir) {
     const writeFindings = scanSecretsInText(trimmed, '(shell-write)');
     if (writeFindings.length > 0) {
       return (
-        '🔒 [安全門禁] 禁止透過終端機將疑似真實密鑰寫入檔案：\n' +
+        '🔒 [安全門禁 v3.0] 禁止透過終端機將疑似真實密鑰寫入檔案：\n' +
         `${formatFindings(writeFindings)}\n` +
         '請改用環境變數讀取，切勿將真實密鑰寫入程式碼或設定檔。'
       );
@@ -1050,7 +1053,7 @@ function checkShellSecretAccess(segment, baseDir) {
   const candidates = extractPathCandidatesFromShell(trimmed);
   for (const cand of candidates) {
     if (isSecretFilePath(cand, { allowGlobs: true })) {
-      return `🔒 [安全門禁] 禁止透過終端機讀寫、連結、打包或傳送敏感密鑰檔案／萬用字元「${cand}」。請改讀 .env.example 或由使用者自行處理密鑰。`;
+      return `🔒 [安全門禁 v3.0] 禁止透過終端機讀寫、連結、打包或傳送敏感密鑰檔案／萬用字元「${cand}」。請改讀 .env.example 或由使用者自行處理密鑰。`;
     }
   }
 
@@ -1063,7 +1066,7 @@ function checkShellSecretAccess(segment, baseDir) {
     /["']([^"']*?(?:\.env(?:\.[A-Za-z0-9_.*?-]+|[*?\[][^"']*)?|id_rsa|id_ed25519|mcp_oauth_tokens\.json|firebase-adminsdk[^"']*\.json))["']/i
   );
   if (inlineEnvMatch && isSecretFilePath(inlineEnvMatch[1], { allowGlobs: true })) {
-    return `🔒 [安全門禁] 禁止透過腳本讀取敏感密鑰檔案「${inlineEnvMatch[1]}」。`;
+    return `🔒 [安全門禁 v3.0] 禁止透過腳本讀取敏感密鑰檔案「${inlineEnvMatch[1]}」。`;
   }
 
   return null;
@@ -1139,7 +1142,7 @@ function inspectGitAdd(repoDir, subArgs) {
   for (const arg of subArgs) {
     if (arg.startsWith('-')) continue;
     if (isSecretFilePath(arg, { allowGlobs: true })) {
-      return `🔒 [安全門禁] 禁止將敏感密鑰檔案／萬用字元「${arg}」加入 Git 暫存區（git add）。請將其加入 .gitignore 並使用 .env.example。`;
+      return `🔒 [安全門禁 v3.0] 禁止將敏感密鑰檔案／萬用字元「${arg}」加入 Git 暫存區（git add）。請將其加入 .gitignore 並使用 .env.example。`;
     }
     explicitPaths.push(arg);
   }
@@ -1150,12 +1153,12 @@ function inspectGitAdd(repoDir, subArgs) {
     if (['.', '*', './', '.\\'].includes(p)) continue;
     const symTarget = resolveSymlinkSecretTarget(p, repoDir);
     if (symTarget) {
-      return `🔒 [安全門禁] 禁止透過符號連結暫存敏感密鑰檔案「${p}」→「${path.basename(symTarget)}」。`;
+      return `🔒 [安全門禁 v3.0] 禁止透過符號連結暫存敏感密鑰檔案「${p}」→「${path.basename(symTarget)}」。`;
     }
     const hits = scanFileOnDiskForSecrets(repoDir, p);
     if (hits.length > 0) {
       return (
-        `🔒 [安全門禁] 攔截 git add：檔案「${p}」包含疑似真實密鑰／憑證：\n` +
+        `🔒 [安全門禁 v3.0] 攔截 git add：檔案「${p}」包含疑似真實密鑰／憑證：\n` +
         `${formatFindings(hits)}\n` +
         `請先移除硬編碼密鑰再暫存。`
       );
@@ -1168,7 +1171,7 @@ function inspectGitAdd(repoDir, subArgs) {
   if (isWildcard) {
     const statusOut = runGit(repoDir, ['status', '--porcelain', '-uall']);
     if (statusOut === null) {
-      return '🔒 [安全門禁] Fail-Closed：無法檢查 Git 工作區狀態，已中止 git add 全域暫存。';
+      return '🔒 [安全門禁 v3.0] Fail-Closed：無法檢查 Git 工作區狀態，已中止 git add 全域暫存。';
     }
     const dangerous = [];
     const untrackedToScan = [];
@@ -1184,7 +1187,7 @@ function inspectGitAdd(repoDir, subArgs) {
     }
     if (dangerous.length > 0) {
       return (
-        `🔒 [安全門禁] 攔截 git add 全域暫存：工作區偵測到未忽略的敏感檔案：\n` +
+        `🔒 [安全門禁 v3.0] 攔截 git add 全域暫存：工作區偵測到未忽略的敏感檔案：\n` +
         dangerous.map((f) => `- ${f}`).join('\n') +
         `\n請先將這些檔案加入 .gitignore 再執行暫存。`
       );
@@ -1192,7 +1195,7 @@ function inspectGitAdd(repoDir, subArgs) {
 
     const unstagedDiff = runGit(repoDir, ['diff', '-U0', '--diff-filter=ACMR']);
     if (unstagedDiff === null) {
-      return '🔒 [安全門禁] Fail-Closed：無法讀取未暫存 diff，已中止 git add 全域暫存。';
+      return '🔒 [安全門禁 v3.0] Fail-Closed：無法讀取未暫存 diff，已中止 git add 全域暫存。';
     }
     const findings = scanDiffForSecrets(unstagedDiff);
     for (const uf of untrackedToScan.slice(0, 40)) {
@@ -1201,7 +1204,7 @@ function inspectGitAdd(repoDir, subArgs) {
     }
     if (findings.length > 0) {
       return (
-        `🔒 [安全門禁] 攔截 git add 全域暫存：待暫存變更中偵測到疑似真實密鑰／憑證：\n` +
+        `🔒 [安全門禁 v3.0] 攔截 git add 全域暫存：待暫存變更中偵測到疑似真實密鑰／憑證：\n` +
         `${formatFindings(findings.slice(0, 6))}\n` +
         `請先移除硬編碼密鑰再暫存。`
       );
@@ -1262,7 +1265,7 @@ function extractCommitPositionalFiles(subArgs) {
 function inspectGitLogRange(repoDir, logArgsBase, label = 'push') {
   const unpushedNames = runGit(repoDir, [...logArgsBase, '--name-only', '--pretty=format:']);
   if (unpushedNames === null) {
-    return `🔒 [安全門禁] Fail-Closed：無法檢查待推送 commit 檔案清單，已中止 git ${label}。`;
+    return `🔒 [安全門禁 v3.0] Fail-Closed：無法檢查待推送 commit 檔案清單，已中止 git ${label}。`;
   }
 
   const forbiddenUnpushed = [
@@ -1276,7 +1279,7 @@ function inspectGitLogRange(repoDir, logArgsBase, label = 'push') {
 
   if (forbiddenUnpushed.length > 0) {
     return (
-      `🔒 [安全門禁] 推送前硬攔截（git ${label}）：待推送的 commit 包含敏感密鑰檔案：\n` +
+      `🔒 [安全門禁 v3.0] 推送前硬攔截（git ${label}）：待推送的 commit 包含敏感密鑰檔案：\n` +
       forbiddenUnpushed.map((f) => `- ${f}`).join('\n') +
       `\n請先從提交紀錄中移除這些檔案再推送。`
     );
@@ -1284,13 +1287,13 @@ function inspectGitLogRange(repoDir, logArgsBase, label = 'push') {
 
   const unpushedDiff = runGit(repoDir, [...logArgsBase, '-p', '-U0', '--pretty=format:']);
   if (unpushedDiff === null) {
-    return `🔒 [安全門禁] Fail-Closed：無法檢查待推送 commit 內容，已中止 git ${label}。`;
+    return `🔒 [安全門禁 v3.0] Fail-Closed：無法檢查待推送 commit 內容，已中止 git ${label}。`;
   }
 
   const unpushedSecrets = scanDiffForSecrets(unpushedDiff);
   if (unpushedSecrets.length > 0) {
     return (
-      `🔒 [安全門禁] 推送前硬攔截（git ${label}）：待推送的 commit 內容含疑似真實密鑰：\n` +
+      `🔒 [安全門禁 v3.0] 推送前硬攔截（git ${label}）：待推送的 commit 內容含疑似真實密鑰：\n` +
       `${formatFindings(unpushedSecrets)}\n` +
       `請清理提交內容並輪換相關密鑰後再推送。`
     );
@@ -1302,14 +1305,14 @@ function inspectGitLogRange(repoDir, logArgsBase, label = 'push') {
 function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = []) {
   // Block tampering with core.hooksPath via `-c core.hooksPath=...`
   if (configOverrides.some((ov) => /^core\.hookspath=/i.test(ov))) {
-    return `🔒 [安全門禁] 禁止透過 git -c core.hooksPath 繞過原生 Git pre-commit 檢查（git ${subcommand}）。`;
+    return `🔒 [安全門禁 v3.0] 禁止透過 git -c core.hooksPath 繞過原生 Git pre-commit 檢查（git ${subcommand}）。`;
   }
 
   const hasNoVerify = subArgs.some(
     (a) => a === '--no-verify' || (subcommand === 'commit' && /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))
   );
   if (hasNoVerify) {
-    return `🔒 [安全門禁] 禁止使用 --no-verify / -n 繞過提交前安全檢查（git ${subcommand}）。`;
+    return `🔒 [安全門禁 v3.0] 禁止使用 --no-verify / -n 繞過提交前安全檢查（git ${subcommand}）。`;
   }
 
   if (!isGitRepo(repoDir)) {
@@ -1321,12 +1324,12 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
     const positionalFiles = extractCommitPositionalFiles(subArgs);
     for (const pf of positionalFiles) {
       if (isSecretFilePath(pf, { allowGlobs: true })) {
-        return `🔒 [安全門禁] 提交前硬攔截：禁止直接提交敏感檔案「${pf}」。`;
+        return `🔒 [安全門禁 v3.0] 提交前硬攔截：禁止直接提交敏感檔案「${pf}」。`;
       }
       const hits = scanFileOnDiskForSecrets(repoDir, pf);
       if (hits.length > 0) {
         return (
-          `🔒 [安全門禁] 提交前硬攔截（git commit ${pf}）：偵測到疑似真實密鑰／憑證：\n` +
+          `🔒 [安全門禁 v3.0] 提交前硬攔截（git commit ${pf}）：偵測到疑似真實密鑰／憑證：\n` +
           `${formatFindings(hits)}\n` +
           `請移除硬編碼密鑰後再提交。`
         );
@@ -1336,7 +1339,7 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
 
   const stagedNamesRaw = runGit(repoDir, ['diff', '--cached', '--name-only', '--diff-filter=ACMR']);
   if (stagedNamesRaw === null) {
-    return `🔒 [安全門禁] Fail-Closed：無法讀取 Git 暫存清單，已中止 git ${subcommand}。`;
+    return `🔒 [安全門禁 v3.0] Fail-Closed：無法讀取 Git 暫存清單，已中止 git ${subcommand}。`;
   }
 
   const stagedNames = stagedNamesRaw
@@ -1352,7 +1355,7 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
   if (commitAllFlag) {
     const unstagedRaw = runGit(repoDir, ['diff', '--name-only', '--diff-filter=ACMR']);
     if (unstagedRaw === null) {
-      return '🔒 [安全門禁] Fail-Closed：無法讀取未暫存檔案清單，已中止 git commit -a。';
+      return '🔒 [安全門禁 v3.0] Fail-Closed：無法讀取未暫存檔案清單，已中止 git commit -a。';
     }
     unstagedTrackedNames = unstagedRaw
       .split(/\r?\n/)
@@ -1365,7 +1368,7 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
   );
   if (forbiddenStaged.length > 0) {
     return (
-      `🔒 [安全門禁] 提交前硬攔截（git ${subcommand}）：偵測到敏感密鑰檔案已被暫存：\n` +
+      `🔒 [安全門禁 v3.0] 提交前硬攔截（git ${subcommand}）：偵測到敏感密鑰檔案已被暫存：\n` +
       forbiddenStaged.map((f) => `- ${f}`).join('\n') +
       `\n請先執行 git reset HEAD <檔案> 並將其加入 .gitignore。`
     );
@@ -1373,21 +1376,21 @@ function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = 
 
   const stagedDiff = runGit(repoDir, ['diff', '--cached', '-U0', '--diff-filter=ACMR']);
   if (stagedDiff === null) {
-    return `🔒 [安全門禁] Fail-Closed：無法讀取 Git 暫存差異，已中止 git ${subcommand}。`;
+    return `🔒 [安全門禁 v3.0] Fail-Closed：無法讀取 Git 暫存差異，已中止 git ${subcommand}。`;
   }
   const diffFindings = scanDiffForSecrets(stagedDiff);
 
   if (commitAllFlag) {
     const unstagedDiff = runGit(repoDir, ['diff', '-U0', '--diff-filter=ACMR']);
     if (unstagedDiff === null) {
-      return '🔒 [安全門禁] Fail-Closed：無法讀取未暫存差異，已中止 git commit -a。';
+      return '🔒 [安全門禁 v3.0] Fail-Closed：無法讀取未暫存差異，已中止 git commit -a。';
     }
     diffFindings.push(...scanDiffForSecrets(unstagedDiff));
   }
 
   if (diffFindings.length > 0) {
     return (
-      `🔒 [安全門禁] 提交前硬攔截（git ${subcommand}）：在變更內容中偵測到疑似真實密鑰／憑證：\n` +
+      `🔒 [安全門禁 v3.0] 提交前硬攔截（git ${subcommand}）：在變更內容中偵測到疑似真實密鑰／憑證：\n` +
       `${formatFindings(diffFindings)}\n` +
       `請移除硬編碼密鑰，改用 .env 環境變數（且勿提交 .env）。`
     );
@@ -1500,7 +1503,7 @@ function inspectSingleCommandUnit(unit, currentDir, depth) {
       gitCmd.subArgs.some((a) => /^core\.hookspath$/i.test(a)) &&
       !gitCmd.subArgs.some((a) => a === '--get' || a === '--list' || a === '-l' || a === '--show-origin')
     ) {
-      return '🔒 [安全門禁] 禁止修改或停用 git core.hooksPath，以防繞過原生 Git pre-commit 安全檢查。';
+      return '🔒 [安全門禁 v3.0] 禁止修改或停用 git core.hooksPath，以防繞過原生 Git pre-commit 安全檢查。';
     }
 
     if (GIT_READ_SUBCOMMANDS.has(gitCmd.subcommand)) {
@@ -1509,7 +1512,7 @@ function inspectSingleCommandUnit(unit, currentDir, depth) {
         const colonParts = arg.includes(':') ? arg.split(':').filter(Boolean) : [arg];
         for (const cp of colonParts) {
           if (isSecretFilePath(cp, { allowGlobs: true })) {
-            return `🔒 [安全門禁] 禁止透過 git ${gitCmd.subcommand} 讀取或匯出敏感密鑰檔案「${arg}」。`;
+            return `🔒 [安全門禁 v3.0] 禁止透過 git ${gitCmd.subcommand} 讀取或匯出敏感密鑰檔案「${arg}」。`;
           }
         }
       }
@@ -1592,13 +1595,13 @@ function handleFileRead(args, baseDir) {
     args?.Path || args?.AbsolutePath || args?.file_path || args?.filePath || args?.path || '';
   if (isSecretFilePath(targetPath, { allowGlobs: true })) {
     return respondDeny(
-      `🔒 [安全門禁] .env 密鑰隔離已攔截讀取「${path.basename(targetPath)}」。Agent 禁止直接讀取敏感密鑰檔案，請改讀 .env.example 或由使用者自行檢查。`
+      `🔒 [安全門禁 v3.0] .env 密鑰隔離已攔截讀取「${path.basename(targetPath)}」。Agent 禁止直接讀取敏感密鑰檔案，請改讀 .env.example 或由使用者自行檢查。`
     );
   }
   const symTarget = resolveSymlinkSecretTarget(targetPath, baseDir);
   if (symTarget) {
     return respondDeny(
-      `🔒 [安全門禁] .env 密鑰隔離已攔截透過符號連結讀取「${path.basename(targetPath)}」→「${path.basename(symTarget)}」。`
+      `🔒 [安全門禁 v3.0] .env 密鑰隔離已攔截透過符號連結讀取「${path.basename(targetPath)}」→「${path.basename(symTarget)}」。`
     );
   }
   return respondAllow();
@@ -1612,17 +1615,17 @@ function handleSearchTool(args) {
 
   if (targetPath && isSecretFilePath(targetPath, { allowGlobs: true })) {
     return respondDeny(
-      `🔒 [安全門禁] 禁止搜尋敏感密鑰檔案「${targetPath}」。請改查 .env.example。`
+      `🔒 [安全門禁 v3.0] 禁止搜尋敏感密鑰檔案「${targetPath}」。請改查 .env.example。`
     );
   }
   if (targetGlob && isSecretFilePath(targetGlob, { allowGlobs: true })) {
     return respondDeny(
-      `🔒 [安全門禁] 禁止以萬用字元「${targetGlob}」搜尋敏感密鑰檔案。`
+      `🔒 [安全門禁 v3.0] 禁止以萬用字元「${targetGlob}」搜尋敏感密鑰檔案。`
     );
   }
   for (const inc of includes) {
     if (isSecretFilePath(inc, { allowGlobs: true })) {
-      return respondDeny(`🔒 [安全門禁] 禁止將敏感密鑰檔案「${inc}」納入搜尋範圍。`);
+      return respondDeny(`🔒 [安全門禁 v3.0] 禁止將敏感密鑰檔案「${inc}」納入搜尋範圍。`);
     }
   }
   return respondAllow();
@@ -1673,18 +1676,18 @@ function handleFileWrite(args, baseDir) {
     '';
   if (isProtectedSafeguardInstallPath(targetPath, baseDir)) {
     return respondDeny(
-      `🔒 [安全門禁] 自我保護：禁止 Agent 直接修改已安裝的安全門禁檔案「${targetPath}」。若需更新請由使用者執行 install.mjs。`
+      `🔒 [安全門禁 v3.0] 自我保護：禁止 Agent 直接修改已安裝的安全門禁檔案「${targetPath}」。若需更新請由使用者執行 install.mjs。`
     );
   }
   if (isSecretFilePath(targetPath, { allowGlobs: true })) {
     return respondDeny(
-      `🔒 [安全門禁] .env 密鑰隔離已攔截寫入「${path.basename(targetPath)}」。請改編輯 .env.example 範本，真實密鑰請由使用者在本機手動維護。`
+      `🔒 [安全門禁 v3.0] .env 密鑰隔離已攔截寫入「${path.basename(targetPath)}」。請改編輯 .env.example 範本，真實密鑰請由使用者在本機手動維護。`
     );
   }
   const symTarget = resolveSymlinkSecretTarget(targetPath, baseDir);
   if (symTarget) {
     return respondDeny(
-      `🔒 [安全門禁] .env 密鑰隔離已攔截透過符號連結寫入「${path.basename(targetPath)}」→「${path.basename(symTarget)}」。`
+      `🔒 [安全門禁 v3.0] .env 密鑰隔離已攔截透過符號連結寫入「${path.basename(targetPath)}」→「${path.basename(symTarget)}」。`
     );
   }
 
@@ -1692,7 +1695,7 @@ function handleFileWrite(args, baseDir) {
   const findings = scanSecretsInText(content, targetPath);
   if (findings.length > 0) {
     return respondDeny(
-      `🔒 [安全門禁] 禁止將疑似真實密鑰硬編碼寫入「${path.basename(targetPath || 'file')}」：\n` +
+      `🔒 [安全門禁 v3.0] 禁止將疑似真實密鑰硬編碼寫入「${path.basename(targetPath || 'file')}」：\n` +
         `${formatFindings(findings)}\n` +
         `請改用環境變數讀取（如 process.env.XXX），切勿將真實密鑰寫進程式碼或設定檔。`
     );
@@ -1718,12 +1721,12 @@ function handleApplyPatch(args, baseDir) {
       currentFile = target;
       if (isProtectedSafeguardInstallPath(target, baseDir)) {
         return respondDeny(
-          `🔒 [安全門禁] 自我保護：禁止 patch 修改已安裝的安全門禁檔案「${target}」。`
+          `🔒 [安全門禁 v3.0] 自我保護：禁止 patch 修改已安裝的安全門禁檔案「${target}」。`
         );
       }
       if (isSecretFilePath(target, { allowGlobs: true })) {
         return respondDeny(
-          `🔒 [安全門禁] .env 密鑰隔離已攔截 patch 異動敏感檔案「${target}」。請改編輯 .env.example。`
+          `🔒 [安全門禁 v3.0] .env 密鑰隔離已攔截 patch 異動敏感檔案「${target}」。請改編輯 .env.example。`
         );
       }
       continue;
@@ -1734,12 +1737,12 @@ function handleApplyPatch(args, baseDir) {
       currentFile = target;
       if (isProtectedSafeguardInstallPath(target, baseDir)) {
         return respondDeny(
-          `🔒 [安全門禁] 自我保護：禁止 patch 修改已安裝的安全門禁檔案「${target}」。`
+          `🔒 [安全門禁 v3.0] 自我保護：禁止 patch 修改已安裝的安全門禁檔案「${target}」。`
         );
       }
       if (isSecretFilePath(target, { allowGlobs: true })) {
         return respondDeny(
-          `🔒 [安全門禁] .env 密鑰隔離已攔截 patch 異動敏感檔案「${target}」。`
+          `🔒 [安全門禁 v3.0] .env 密鑰隔離已攔截 patch 異動敏感檔案「${target}」。`
         );
       }
       continue;
@@ -1753,7 +1756,7 @@ function handleApplyPatch(args, baseDir) {
 
   if (findings.length > 0) {
     return respondDeny(
-      `🔒 [安全門禁] 攔截 patch 寫入疑似真實密鑰／憑證：\n` +
+      `🔒 [安全門禁 v3.0] 攔截 patch 寫入疑似真實密鑰／憑證：\n` +
         `${formatFindings(findings.slice(0, 6))}\n` +
         `請改用環境變數讀取，切勿將真實密鑰寫入程式碼。`
     );
@@ -1774,7 +1777,7 @@ function runNativeGitPreCommit() {
     }
     process.exit(0);
   } catch (err) {
-    const msg = `🔒 [安全門禁] Fail-Closed：Git pre-commit 檢查發生異常：${err?.message || err}`;
+    const msg = `🔒 [安全門禁 v3.0] Fail-Closed：Git pre-commit 檢查發生異常：${err?.message || err}`;
     appendAuditLog({ protocol: 'git-native', tool: 'pre-commit', reason: msg });
     process.stderr.write(msg + '\n');
     process.exit(1);
@@ -1827,7 +1830,7 @@ function runNativeGitPrePush() {
     }
     process.exit(0);
   } catch (err) {
-    const msg = `🔒 [安全門禁] Fail-Closed：Git pre-push 檢查發生異常：${err?.message || err}`;
+    const msg = `🔒 [安全門禁 v3.0] Fail-Closed：Git pre-push 檢查發生異常：${err?.message || err}`;
     appendAuditLog({ protocol: 'git-native', tool: 'pre-push', reason: msg });
     process.stderr.write(msg + '\n');
     process.exit(1);
@@ -1902,9 +1905,11 @@ function runStandaloneScan() {
 
   const clean = sensitiveFiles.length === 0 && findings.length === 0;
   if (jsonMode) {
-    process.stdout.write(JSON.stringify({ rootDir, filesScanned, sensitiveFiles, findings }, null, 2) + '\n');
+    process.stdout.write(
+      JSON.stringify({ version: SAFEGUARD_VERSION, rootDir, filesScanned, sensitiveFiles, findings }, null, 2) + '\n'
+    );
   } else {
-    console.log(`zack-ai-lab-safeguard 掃描完成：${rootDir}`);
+    console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION} 掃描完成：${rootDir}`);
     console.log(`已掃描文字檔案：${filesScanned}`);
     if (clean) {
       console.log('[OK] 未發現未忽略的敏感檔案或硬編碼密鑰。');
@@ -1923,6 +1928,10 @@ function runStandaloneScan() {
 }
 
 function main() {
+  if (process.argv.includes('--version') || process.argv.includes('-v')) {
+    console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION}`);
+    process.exit(0);
+  }
   if (process.argv.includes('--git-pre-commit')) {
     return runNativeGitPreCommit();
   }
@@ -1938,24 +1947,24 @@ function main() {
     raw = fs.readFileSync(0, 'utf8');
   } catch (err) {
     activeProtocol = guessProtocolFromRaw('');
-    return respondDeny(`🔒 [安全門禁] Fail-Closed：無法讀取 Hook 輸入（${err?.message || 'stdin error'}）。`);
+    return respondDeny(`🔒 [安全門禁 v3.0] Fail-Closed：無法讀取 Hook 輸入（${err?.message || 'stdin error'}）。`);
   }
 
   activeProtocol = guessProtocolFromRaw(raw);
 
   if (!raw || !raw.trim()) {
-    return respondDeny('🔒 [安全門禁] Fail-Closed：收到空的 Hook payload，依安全原則拒絕放行。');
+    return respondDeny('🔒 [安全門禁 v3.0] Fail-Closed：收到空的 Hook payload，依安全原則拒絕放行。');
   }
 
   let payload;
   try {
     payload = JSON.parse(raw);
   } catch (err) {
-    return respondDeny(`🔒 [安全門禁] Fail-Closed：Hook JSON 解析失敗（${err?.message || 'invalid JSON'}），拒絕放行。`);
+    return respondDeny(`🔒 [安全門禁 v3.0] Fail-Closed：Hook JSON 解析失敗（${err?.message || 'invalid JSON'}），拒絕放行。`);
   }
 
   if (!payload || typeof payload !== 'object') {
-    return respondDeny('🔒 [安全門禁] Fail-Closed：無效的 Hook payload 結構，拒絕放行。');
+    return respondDeny('🔒 [安全門禁 v3.0] Fail-Closed：無效的 Hook payload 結構，拒絕放行。');
   }
 
   let toolName = '';
@@ -1977,7 +1986,7 @@ function main() {
     cwd = payload.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd();
   } else {
     return respondDeny(
-      '🔒 [安全門禁] Fail-Closed：無法識別的 Hook 請求格式（非 Antigravity / Claude Code / Codex / Grok Build），拒絕放行。'
+      '🔒 [安全門禁 v3.0] Fail-Closed：無法識別的 Hook 請求格式（非 Antigravity / Claude Code / Codex / Grok Build），拒絕放行。'
     );
   }
 
@@ -2030,5 +2039,5 @@ function main() {
 try {
   main();
 } catch (err) {
-  respondDeny(`🔒 [安全門禁] Fail-Closed：安全門禁執行發生未預期錯誤（${err?.message || err}），拒絕放行。`);
+  respondDeny(`🔒 [安全門禁 v3.0] Fail-Closed：安全門禁執行發生未預期錯誤（${err?.message || err}），拒絕放行。`);
 }

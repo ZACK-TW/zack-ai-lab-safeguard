@@ -1,4 +1,4 @@
-# zack-ai-lab-safeguard — 安全門禁
+# zack-ai-lab-safeguard v3.0 — 安全門禁
 
 > **`.env` 密鑰隔離 · 多平台 AI Agent `PreToolUse` 與原生 Git（`pre-commit` + `pre-push`）雙鎖硬攔截**
 >
@@ -84,7 +84,8 @@ node scripts/install.mjs --global --git-hook
 # 單一專案安裝（適合團隊版控共享）
 node scripts/install.mjs --project /path/to/your-project --gitignore --git-hook
 
-# 健康檢查 / 檢視最近攔截紀錄 / 獨立掃描任意資料夾
+# 檢視版本 / 健康檢查 / 檢視最近攔截紀錄 / 獨立掃描任意資料夾
+node scripts/install.mjs --version
 node scripts/install.mjs --status
 node scripts/install.mjs --audit 20
 node hooks/zack-ai-lab-safeguard.mjs --scan /path/to/repo
