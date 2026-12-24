@@ -1656,7 +1656,7 @@ try {
     });
     const pushDelete = spawnSync('node', [hookScriptPath, '--git-pre-push'], {
       cwd: pushStdinRepo,
-      input: `refs/heads/old ${zeroOid} refs/heads/old ${mainOid}\n`,
+      input: `(delete) ${zeroOid} refs/heads/old ${mainOid}\n`,
       encoding: 'utf8',
       env: envNoAudit,
     });

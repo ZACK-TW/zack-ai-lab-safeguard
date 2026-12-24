@@ -22,7 +22,7 @@ send_updates() {
     printf '%s\n' "$PUSH_STDIN"
   fi
 }
-send_updates | node "$SCRIPT_PATH" --git-pre-push || exit $?
+send_updates | node "$SCRIPT_PATH" --git-pre-push --from-git || exit $?
 
 # The project shim chains its own backup. If both scopes are installed, invoking
 # the local shim preserves that backup without running it twice.

@@ -11,7 +11,7 @@
  * - Fail-closed error handling (parse error / exception / git failure -> deny)
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -792,50 +792,226 @@ function extractPathCandidatesFromShell(seg) {
 
 function resolveDir(baseDir, target) {
   if (!target) return baseDir;
-  const cleaned = target.replace(/^["']|["']$/g, '');
+  const cleaned = expandHomeTilde(target.replace(/^["']|["']$/g, ''));
   if (path.isAbsolute(cleaned)) return cleaned;
   return path.resolve(baseDir || process.cwd(), cleaned);
 }
 
+const GIT_ARGS = ['--no-pager', '--no-replace-objects', '-c', 'core.quotepath=false',
+  '-c', 'color.ui=false', '-c', 'log.showSignature=false'];
+const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' };
+const RAW_CHANGES = ['--raw', '-z', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', '--no-color'];
+
+// The installed PreToolUse handlers have a 15s timeout. Leave time to emit an
+// explicit decision instead of relying on the host's timeout behaviour.
+let agentDeadline = 0;
+function timeLeft() {
+  if (!agentDeadline) return 0; // native Git and standalone scans have no host timeout
+  const ms = Math.floor(agentDeadline - performance.now());
+  if (ms <= 0) throw new Error('Inspection deadline reached');
+  return ms;
+}
+
 function runGit(repoDir, gitArgs) {
   try {
-    return execFileSync('git', ['-c', 'core.quotepath=false', ...gitArgs], {
-      cwd: repoDir,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-      maxBuffer: 10 * 1024 * 1024,
-      windowsHide: true,
+    return execFileSync('git', [...GIT_ARGS, ...gitArgs], {
+      cwd: repoDir, encoding: 'utf8', env: GIT_ENV, windowsHide: true, timeout: timeLeft(),
+      stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024,
     });
   } catch {
     return null;
   }
 }
 
-function isGitRepo(dir) {
-  if (!dir || !fs.existsSync(dir)) return false;
-  const out = runGit(dir, ['rev-parse', '--is-inside-work-tree']);
-  return out !== null && out.trim() === 'true';
+function workTreeRoot(dir) {
+  return runGit(dir, ['rev-parse', '--show-toplevel'])?.replace(/\r?\n$/, '');
 }
 
-function scanDiffForSecrets(diffText) {
-  if (!diffText) return [];
-  const findings = [];
-  let currentFile = '(staged)';
+function gitFailure(action) {
+  return `🔒 [安全門禁 v3.1] Fail-Closed：無法完整檢查 Git ${action}，已中止操作。`;
+}
 
-  for (const line of diffText.split(/\r?\n/)) {
-    if (line.startsWith('+++ b/')) {
-      currentFile = line.slice(6).trim();
+function blockedFile(file, action) {
+  return `🔒 [安全門禁 v3.1] Git ${action} 含有敏感檔案：${file}。請先移除該檔案並檢查 .gitignore。`;
+}
+
+function blockedFindings(findings, action) {
+  return `🔒 [安全門禁 v3.1] Git ${action} 偵測到疑似真實密鑰：\n${formatFindings(findings)}\n請移除硬編碼密鑰。`;
+}
+
+function textEncoding(buf) {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return 'utf-16le';
+  if (buf[0] === 0xfe && buf[1] === 0xff) return 'utf-16be';
+  const head = buf.subarray(0, 4096);
+  if (!head.includes(0)) return 'utf-8';
+  // PowerShell can produce UTF-16 without a BOM. Look for alternating NULs.
+  let even = 0;
+  let odd = 0;
+  for (let i = 0; i < head.length; i++) {
+    if (head[i] !== 0) continue;
+    if (i % 2) odd++;
+    else even++;
+  }
+  if (odd >= 4 && odd > even * 4) return 'utf-16le';
+  if (even >= 4 && even > odd * 4) return 'utf-16be';
+  return null;
+}
+
+// The worktree, Git object stream and standalone scanner share decoding and rule
+// boundaries. Keep a small overlap for tokens straddling a read, never the full file.
+class ContentScanner {
+  constructor(file) {
+    this.file = file;
+    this.head = Buffer.alloc(0);
+    this.tail = '';
+    this.findings = [];
+    this.binary = false;
+  }
+
+  push(chunk, end = false) {
+    if (this.binary || this.findings.length >= 6) return;
+    if (!this.decoder) {
+      if (this.head.length) chunk = Buffer.concat([this.head, chunk]);
+      if (chunk.length < 4096 && !end) {
+        this.head = Buffer.from(chunk);
+        return;
+      }
+      const encoding = textEncoding(chunk);
+      if (!encoding) {
+        this.binary = true;
+        return;
+      }
+      this.decoder = new TextDecoder(encoding);
+      this.head = null;
+    }
+    const text = this.tail + this.decoder.decode(chunk, { stream: !end });
+    for (const hit of scanSecretsInText(text, this.file)) {
+      if (!this.findings.some((f) => f.rule === hit.rule)) this.findings.push(hit);
+      if (this.findings.length >= 6) break;
+    }
+    this.tail = text.slice(-8192);
+  }
+
+  finish() {
+    this.push(Buffer.alloc(0), true);
+    return this.findings;
+  }
+}
+
+function scanRegularFile(full, label) {
+  const scanner = new ContentScanner(label);
+  const fd = fs.openSync(full, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0));
+  try {
+    const before = fs.fstatSync(fd);
+    if (!before.isFile()) throw new Error('Not a regular file');
+    const buf = Buffer.allocUnsafe(128 * 1024);
+    let size;
+    while ((size = fs.readSync(fd, buf)) > 0) {
+      timeLeft();
+      scanner.push(buf.subarray(0, size));
+      if (scanner.binary || scanner.findings.length >= 6) break;
+    }
+    scanner.finish();
+    const after = fs.fstatSync(fd);
+    if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('File changed during scan');
+    return scanner;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+// Read the exact staged / committed blobs. Git diff text can be suppressed by
+// attributes and excludes some merge changes. --batch frames blobs by byte count.
+async function inspectBlobs(dir, objects, action) {
+  const entries = [...objects.entries()];
+  if (!entries.length) return null;
+  const child = spawn('git', [...GIT_ARGS, 'cat-file', '--batch'], {
+    cwd: dir, env: GIT_ENV, windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'], timeout: timeLeft(),
+  });
+  let failed = false;
+  const closed = new Promise((resolve) => child.once('close', resolve));
+  child.on('error', () => { failed = true; });
+  child.stdin.on('error', () => { failed = true; });
+  child.stdin.end(entries.map(([id]) => id + '\n').join(''));
+
+  let index = 0;
+  let header = '';
+  let remaining = null;
+  let scanner;
+  let linkTarget;
+  try {
+    for await (const chunk of child.stdout) {
+      timeLeft();
+      let pos = 0;
+      while (pos < chunk.length) {
+        if (remaining === null) {
+          const end = chunk.indexOf(10, pos);
+          header += chunk.toString('ascii', pos, end < 0 ? chunk.length : end);
+          if (header.length > 100) return gitFailure(action);
+          if (end < 0) break;
+          const [id, type, count] = header.split(' ');
+          if (id !== entries[index]?.[0] || type !== 'blob' || !/^\d+$/.test(count)) return gitFailure(action);
+          remaining = Number(count);
+          if (!Number.isSafeInteger(remaining)) return gitFailure(action);
+          const entry = entries[index][1];
+          if (entry.link && remaining > 16384) return gitFailure(action);
+          linkTarget = entry.link ? '' : null;
+          scanner = new ContentScanner(entry.file);
+          header = '';
+          pos = end + 1;
+        } else if (remaining > 0) {
+          const size = Math.min(remaining, chunk.length - pos);
+          if (linkTarget !== null) linkTarget += chunk.toString('utf8', pos, pos + size);
+          scanner.push(chunk.subarray(pos, pos + size));
+          if (scanner.findings.length) return blockedFindings(scanner.findings, action);
+          pos += size;
+          remaining -= size;
+        } else {
+          if (chunk[pos++] !== 10) return gitFailure(action);
+          if (linkTarget && isSecretFilePath(linkTarget, { allowGlobs: false })) return blockedFile(scanner.file, action);
+          const findings = scanner.finish();
+          if (findings.length) return blockedFindings(findings, action);
+          remaining = null;
+          index++;
+        }
+      }
+    }
+    const status = await closed;
+    if (failed || status !== 0 || index !== entries.length || header || remaining !== null) return gitFailure(action);
+    return null;
+  } catch {
+    return gitFailure(action);
+  } finally {
+    if (child.exitCode === null) child.kill();
+    await closed;
+  }
+}
+
+async function inspectChangeSet(dir, gitArgs, action) {
+  const raw = runGit(dir, gitArgs);
+  if (raw === null) return gitFailure(action);
+  const records = raw.split('\0');
+  const objects = new Map();
+  for (let i = 0; i < records.length; i++) {
+    timeLeft();
+    const record = records[i];
+    if (!record) continue;
+    if (record.startsWith('M')) {
+      const hits = scanSecretsInText(record.slice(1), '(commit message)');
+      if (hits.length) return blockedFindings(hits, action);
       continue;
     }
-    if (!line.startsWith('+') || line.startsWith('+++')) continue;
-    const addedContent = line.slice(1);
-    const hits = scanSecretsInText(addedContent, currentFile);
-    for (const hit of hits) {
-      findings.push(hit);
-      if (findings.length >= 6) return findings;
-    }
+    const meta = record.match(/^\n?:\d{6} (\d{6}) [0-9a-f]+ ([0-9a-f]{40}|[0-9a-f]{64}) ([ADMT])$/);
+    const file = records[++i];
+    if (!meta || !file) return gitFailure(action);
+    const [, mode, id, status] = meta;
+    if (status === 'D') continue;
+    if (isSecretFilePath(file, { allowGlobs: false })) return blockedFile(file, action);
+    if (mode === '160000') continue; // gitlink: a submodule commit, not a file in this repository
+    const link = mode === '120000';
+    if (link || !objects.has(id)) objects.set(id, { file, link });
   }
-  return findings;
+  return inspectBlobs(dir, objects, action);
 }
 
 function formatFindings(findings) {
@@ -1193,7 +1369,7 @@ function checkShellSecretAccess(segment, baseDir) {
   return null;
 }
 
-function parseGitCommand(segment) {
+function parseGitCommand(segment, currentDir) {
   const tokens = tokenizeSegment(segment);
   if (tokens.length < 2) return null;
 
@@ -1216,11 +1392,11 @@ function parseGitCommand(segment) {
     const t = tokens[i];
     if (!subcommand) {
       if (t === '-C' && i + 1 < tokens.length) {
-        repoOverride = tokens[++i];
+        repoOverride = resolveDir(repoOverride || currentDir, tokens[++i]);
         continue;
       }
       if (t.startsWith('-C') && t.length > 2) {
-        repoOverride = t.slice(2).replace(/^=/, '');
+        repoOverride = resolveDir(repoOverride || currentDir, t.slice(2).replace(/^=/, ''));
         continue;
       }
       if (t === '-c' && i + 1 < tokens.length) {
@@ -1242,97 +1418,64 @@ function parseGitCommand(segment) {
   return { repoOverride, subcommand, subArgs, configOverrides };
 }
 
-function scanFileOnDiskForSecrets(repoDir, relOrAbsPath) {
-  try {
-    const fullPath = path.isAbsolute(relOrAbsPath)
-      ? relOrAbsPath
-      : path.resolve(repoDir, relOrAbsPath);
-    if (!fs.existsSync(fullPath)) return [];
-    const stat = fs.statSync(fullPath);
-    if (!stat.isFile() || stat.size === 0 || stat.size > 512 * 1024) return [];
-    const buf = fs.readFileSync(fullPath);
-    if (buf.subarray(0, Math.min(buf.length, 4096)).includes(0)) return [];
-    return scanSecretsInText(buf.toString('utf8'), relOrAbsPath);
-  } catch {
-    return [];
+function worktreeChanges(repoDir, paths, { trackedOnly = false, force = false, action = 'add' } = {}) {
+  const root = workTreeRoot(repoDir);
+  if (!root) return gitFailure(action);
+  const args = ['ls-files', '-z', '--full-name', '--modified'];
+  if (!trackedOnly) args.push('--others');
+  if (!force) args.push('--exclude-standard');
+  // Without paths, -A and -u operate on the full repository even in a subdirectory.
+  const names = runGit(paths.length ? repoDir : root, [...args, '--', ...paths]);
+  if (names === null) return gitFailure(action);
+  for (const file of new Set(names.split('\0'))) {
+    timeLeft();
+    if (!file) continue;
+    const full = path.resolve(root, file);
+    try {
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (!stat) continue; // Allow staging a deletion.
+      if (isSecretFilePath(file, { allowGlobs: false })) return blockedFile(file, action);
+      if (stat.isSymbolicLink()) {
+        if (isSecretFilePath(fs.readlinkSync(full)) || resolveSymlinkSecretTarget(full, root)) {
+          return blockedFile(file, action);
+        }
+        continue;
+      }
+      if (stat.isDirectory()) continue; // submodule or nested repository
+      if (!stat.isFile()) return gitFailure(action);
+      const { findings } = scanRegularFile(full, file);
+      if (findings.length) return blockedFindings(findings, action);
+    } catch {
+      return gitFailure(action);
+    }
   }
+  return null;
 }
 
 function inspectGitAdd(repoDir, subArgs) {
-  const explicitPaths = [];
+  const paths = [];
+  let afterDash = false;
+  let force = false;
+  let trackedOnly = false;
   for (const arg of subArgs) {
-    if (arg.startsWith('-')) continue;
-    if (isSecretFilePath(arg, { allowGlobs: true })) {
-      return `🔒 [安全門禁 v3.1] 禁止將敏感密鑰檔案／萬用字元「${arg}」加入 Git 暫存區（git add）。請將其加入 .gitignore 並使用 .env.example。`;
-    }
-    explicitPaths.push(arg);
-  }
-
-  if (!isGitRepo(repoDir)) return null;
-
-  for (const p of explicitPaths) {
-    if (['.', '*', './', '.\\'].includes(p)) continue;
-    const symTarget = resolveSymlinkSecretTarget(p, repoDir);
-    if (symTarget) {
-      return `🔒 [安全門禁 v3.1] 禁止透過符號連結暫存敏感密鑰檔案「${p}」→「${path.basename(symTarget)}」。`;
-    }
-    const hits = scanFileOnDiskForSecrets(repoDir, p);
-    if (hits.length > 0) {
-      return (
-        `🔒 [安全門禁 v3.1] 攔截 git add：檔案「${p}」包含疑似真實密鑰／憑證：\n` +
-        `${formatFindings(hits)}\n` +
-        `請先移除硬編碼密鑰再暫存。`
-      );
+    if (!afterDash && arg === '--') {
+      afterDash = true;
+    } else if (!afterDash && arg.startsWith('-')) {
+      if (/^--pathspec-from-file(?:=|$)/.test(arg)) return gitFailure('add --pathspec-from-file');
+      if (arg === '--force' || /^-[^-]*f/.test(arg)) force = true;
+      if (arg === '--update' || /^-[^-]*u/.test(arg)) trackedOnly = true;
+    } else {
+      if (isSecretFilePath(arg) && hasWildcard(arg)) return blockedFile(arg, 'add');
+      paths.push(arg);
     }
   }
-
-  const isWildcard = subArgs.some((a) =>
-    ['.', '-A', '--all', '-u', '--update', '*', './', '.\\'].includes(a)
-  );
-  if (isWildcard) {
-    const statusOut = runGit(repoDir, ['status', '--porcelain', '-uall']);
-    if (statusOut === null) {
-      return '🔒 [安全門禁 v3.1] Fail-Closed：無法檢查 Git 工作區狀態，已中止 git add 全域暫存。';
-    }
-    const dangerous = [];
-    const untrackedToScan = [];
-    for (const line of statusOut.split(/\r?\n/)) {
-      if (line.length < 4) continue;
-      const xy = line.slice(0, 2);
-      const filePath = line.slice(3).trim().replace(/^"(.*)"$/, '$1');
-      if (isSecretFilePath(filePath, { allowGlobs: false })) {
-        dangerous.push(filePath);
-      } else if (xy === '??') {
-        untrackedToScan.push(filePath);
-      }
-    }
-    if (dangerous.length > 0) {
-      return (
-        `🔒 [安全門禁 v3.1] 攔截 git add 全域暫存：工作區偵測到未忽略的敏感檔案：\n` +
-        dangerous.map((f) => `- ${f}`).join('\n') +
-        `\n請先將這些檔案加入 .gitignore 再執行暫存。`
-      );
-    }
-
-    const unstagedDiff = runGit(repoDir, ['diff', '-U0', '--diff-filter=ACMR']);
-    if (unstagedDiff === null) {
-      return '🔒 [安全門禁 v3.1] Fail-Closed：無法讀取未暫存 diff，已中止 git add 全域暫存。';
-    }
-    const findings = scanDiffForSecrets(unstagedDiff);
-    for (const uf of untrackedToScan.slice(0, 40)) {
-      if (findings.length >= 6) break;
-      findings.push(...scanFileOnDiskForSecrets(repoDir, uf));
-    }
-    if (findings.length > 0) {
-      return (
-        `🔒 [安全門禁 v3.1] 攔截 git add 全域暫存：待暫存變更中偵測到疑似真實密鑰／憑證：\n` +
-        `${formatFindings(findings.slice(0, 6))}\n` +
-        `請先移除硬編碼密鑰再暫存。`
-      );
+  // An explicitly named sensitive file is not a safe target even when ignored.
+  for (const file of paths) {
+    if (isSecretFilePath(file) && (fs.existsSync(path.resolve(repoDir, file)) || !trackedOnly)) {
+      return blockedFile(file, 'add');
     }
   }
-
-  return null;
+  return worktreeChanges(repoDir, paths, { trackedOnly, force });
 }
 
 function extractCommitPositionalFiles(subArgs) {
@@ -1383,160 +1526,89 @@ function extractCommitPositionalFiles(subArgs) {
   return files;
 }
 
-function inspectGitLogRange(repoDir, logArgsBase, label = 'push') {
-  const unpushedNames = runGit(repoDir, [...logArgsBase, '--name-only', '--pretty=format:']);
-  if (unpushedNames === null) {
-    return `🔒 [安全門禁 v3.1] Fail-Closed：無法檢查待推送 commit 檔案清單，已中止 git ${label}。`;
+function commitId(repoDir, ref) {
+  const id = runGit(repoDir, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'])?.trim();
+  return /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(id) ? id : null;
+}
+
+function inspectGitLogRange(dir, range) {
+  return inspectChangeSet(dir, [
+    'log', ...RAW_CHANGES, '--root', '--diff-merges=first-parent', '--no-notes',
+    '--format=M%B', ...range, '--',
+  ], 'push');
+}
+
+// PreToolUse is a preview. Only the native hook receives the final ref updates.
+async function inspectPushCommand(dir, args) {
+  const values = [];
+  let all = false;
+  let remote;
+  let afterDash = false;
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!afterDash && arg === '--') {
+      afterDash = true;
+    } else if (!afterDash && arg.startsWith('-')) {
+      if (['--all', '--branches', '--mirror', '--tags', '--follow-tags'].includes(arg)) all = true;
+      if (arg === '--delete' || arg === '-d') return null;
+      if (arg.startsWith('--repo=')) remote = arg.slice(7);
+      if (arg === '--repo') remote = args[++i];
+      if (['--push-option', '-o', '--receive-pack', '--exec'].includes(arg)) i++;
+    } else {
+      values.push(arg);
+    }
   }
-
-  const forbiddenUnpushed = [
-    ...new Set(
-      unpushedNames
-        .split(/\r?\n/)
-        .map((s) => s.trim())
-        .filter(Boolean)
-    ),
-  ].filter((f) => isSecretFilePath(f, { allowGlobs: false }));
-
-  if (forbiddenUnpushed.length > 0) {
-    return (
-      `🔒 [安全門禁 v3.1] 推送前硬攔截（git ${label}）：待推送的 commit 包含敏感密鑰檔案：\n` +
-      forbiddenUnpushed.map((f) => `- ${f}`).join('\n') +
-      `\n請先從提交紀錄中移除這些檔案再推送。`
-    );
+  remote ??= values.shift();
+  if (all) return inspectGitLogRange(dir, ['--branches', '--tags']);
+  const refs = values.length ? values : ['HEAD'];
+  const ranges = new Set();
+  for (const refspec of refs) {
+    const [src, dst] = refspec.replace(/^\+/, '').split(':');
+    if (!src && dst) continue; // deletion
+    if (!src || src.includes('*')) return inspectGitLogRange(dir, ['--branches', '--tags']);
+    const id = commitId(dir, src);
+    if (!id) return gitFailure('push');
+    let base = null;
+    if (!remote && !values.length) {
+      base = commitId(dir, '@{u}');
+    } else if (remote && /^[\w.-]+$/.test(remote)) {
+      const branch = (dst || (src === 'HEAD' ? runGit(dir, ['symbolic-ref', '--short', 'HEAD'])?.trim() : src))
+        ?.replace(/^refs\/heads\//, '');
+      if (branch) base = commitId(dir, `refs/remotes/${remote}/${branch}`);
+    }
+    ranges.add(base ? `${base}..${id}` : id);
   }
-
-  const unpushedDiff = runGit(repoDir, [...logArgsBase, '-p', '-U0', '--pretty=format:']);
-  if (unpushedDiff === null) {
-    return `🔒 [安全門禁 v3.1] Fail-Closed：無法檢查待推送 commit 內容，已中止 git ${label}。`;
+  for (const range of ranges) {
+    const blocked = await inspectGitLogRange(dir, [range]);
+    if (blocked) return blocked;
   }
-
-  const unpushedSecrets = scanDiffForSecrets(unpushedDiff);
-  if (unpushedSecrets.length > 0) {
-    return (
-      `🔒 [安全門禁 v3.1] 推送前硬攔截（git ${label}）：待推送的 commit 內容含疑似真實密鑰：\n` +
-      `${formatFindings(unpushedSecrets)}\n` +
-      `請清理提交內容並輪換相關密鑰後再推送。`
-    );
-  }
-
   return null;
 }
 
-function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = []) {
-  // Block tampering with core.hooksPath via `-c core.hooksPath=...`
-  if (configOverrides.some((ov) => /^core\.hookspath=/i.test(ov))) {
-    return `🔒 [安全門禁 v3.1] 禁止透過 git -c core.hooksPath 繞過原生 Git pre-commit 檢查（git ${subcommand}）。`;
+async function inspectGitCommitOrPush(repoDir, subcommand, subArgs, configOverrides = []) {
+  if (configOverrides.some((ov) => /^core\.hookspath(?:=|$)/i.test(ov))) {
+    return '🔒 [安全門禁 v3.1] 禁止透過 git -c core.hooksPath 停用安全檢查。';
   }
-
-  const hasNoVerify = subArgs.some(
-    (a) => a === '--no-verify' || (subcommand === 'commit' && /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))
-  );
-  if (hasNoVerify) {
-    return `🔒 [安全門禁 v3.1] 禁止使用 --no-verify / -n 繞過提交前安全檢查（git ${subcommand}）。`;
+  const options = subArgs.slice(0, subArgs.includes('--') ? subArgs.indexOf('--') : subArgs.length);
+  if (options.some((a) => a === '--no-verify' || (subcommand === 'commit' && /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a)))) {
+    return '🔒 [安全門禁 v3.1] 禁止使用 --no-verify / -n 繞過安全檢查。';
   }
+  if (subcommand === 'push') return inspectPushCommand(repoDir, subArgs);
+  if (options.some((a) => /^--pathspec-from-file(?:=|$)/.test(a))) return gitFailure('commit --pathspec-from-file');
 
-  if (!isGitRepo(repoDir)) {
-    return null;
+  const files = extractCommitPositionalFiles(subArgs);
+  for (const file of files) {
+    if (isSecretFilePath(file)) return blockedFile(file, 'commit');
   }
-
-  // Inspect explicit positional files passed directly to `git commit file.js -m "msg"`
-  if (subcommand === 'commit') {
-    const positionalFiles = extractCommitPositionalFiles(subArgs);
-    for (const pf of positionalFiles) {
-      if (isSecretFilePath(pf, { allowGlobs: true })) {
-        return `🔒 [安全門禁 v3.1] 提交前硬攔截：禁止直接提交敏感檔案「${pf}」。`;
-      }
-      const hits = scanFileOnDiskForSecrets(repoDir, pf);
-      if (hits.length > 0) {
-        return (
-          `🔒 [安全門禁 v3.1] 提交前硬攔截（git commit ${pf}）：偵測到疑似真實密鑰／憑證：\n` +
-          `${formatFindings(hits)}\n` +
-          `請移除硬編碼密鑰後再提交。`
-        );
-      }
-    }
+  const all = options.some((a) => a === '--all' || /^-[a-zA-Z]*a[a-zA-Z]*$/.test(a));
+  const include = options.some((a) => a === '--include' || a === '-i');
+  if (all || files.length) {
+    const blocked = worktreeChanges(repoDir, files, { action: 'commit', trackedOnly: all });
+    if (blocked) return blocked;
   }
-
-  const stagedNamesRaw = runGit(repoDir, ['diff', '--cached', '--name-only', '--diff-filter=ACMR']);
-  if (stagedNamesRaw === null) {
-    return `🔒 [安全門禁 v3.1] Fail-Closed：無法讀取 Git 暫存清單，已中止 git ${subcommand}。`;
-  }
-
-  const stagedNames = stagedNamesRaw
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  const commitAllFlag =
-    subcommand === 'commit' &&
-    subArgs.some((a) => a === '--all' || /^-[a-zA-Z]*a[a-zA-Z]*$/.test(a));
-
-  let unstagedTrackedNames = [];
-  if (commitAllFlag) {
-    const unstagedRaw = runGit(repoDir, ['diff', '--name-only', '--diff-filter=ACMR']);
-    if (unstagedRaw === null) {
-      return '🔒 [安全門禁 v3.1] Fail-Closed：無法讀取未暫存檔案清單，已中止 git commit -a。';
-    }
-    unstagedTrackedNames = unstagedRaw
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-  }
-
-  const forbiddenStaged = [...new Set([...stagedNames, ...unstagedTrackedNames])].filter((f) =>
-    isSecretFilePath(f, { allowGlobs: false })
-  );
-  if (forbiddenStaged.length > 0) {
-    return (
-      `🔒 [安全門禁 v3.1] 提交前硬攔截（git ${subcommand}）：偵測到敏感密鑰檔案已被暫存：\n` +
-      forbiddenStaged.map((f) => `- ${f}`).join('\n') +
-      `\n請先執行 git reset HEAD <檔案> 並將其加入 .gitignore。`
-    );
-  }
-
-  const stagedDiff = runGit(repoDir, ['diff', '--cached', '-U0', '--diff-filter=ACMR']);
-  if (stagedDiff === null) {
-    return `🔒 [安全門禁 v3.1] Fail-Closed：無法讀取 Git 暫存差異，已中止 git ${subcommand}。`;
-  }
-  const diffFindings = scanDiffForSecrets(stagedDiff);
-
-  if (commitAllFlag) {
-    const unstagedDiff = runGit(repoDir, ['diff', '-U0', '--diff-filter=ACMR']);
-    if (unstagedDiff === null) {
-      return '🔒 [安全門禁 v3.1] Fail-Closed：無法讀取未暫存差異，已中止 git commit -a。';
-    }
-    diffFindings.push(...scanDiffForSecrets(unstagedDiff));
-  }
-
-  if (diffFindings.length > 0) {
-    return (
-      `🔒 [安全門禁 v3.1] 提交前硬攔截（git ${subcommand}）：在變更內容中偵測到疑似真實密鑰／憑證：\n` +
-      `${formatFindings(diffFindings)}\n` +
-      `請移除硬編碼密鑰，改用 .env 環境變數（且勿提交 .env）。`
-    );
-  }
-
-  if (subcommand === 'push') {
-    const upstream = runGit(repoDir, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
-    let logArgsBase = null;
-    if (upstream && upstream.trim()) {
-      logArgsBase = ['log', `${upstream.trim()}..HEAD`];
-    } else {
-      const hasHead = runGit(repoDir, ['rev-parse', '--verify', 'HEAD']);
-      if (hasHead && hasHead.trim()) {
-        // Inspect EVERY commit not yet present on any remote ref (fixes 2-4 and >5 commit blind spot)
-        logArgsBase = ['log', 'HEAD', '--not', '--remotes'];
-      }
-    }
-
-    if (logArgsBase) {
-      const rangeBlock = inspectGitLogRange(repoDir, logArgsBase, 'push');
-      if (rangeBlock) return rangeBlock;
-    }
-  }
-
-  return null;
+  return inspectChangeSet(repoDir, [
+    'diff', '--cached', ...RAW_CHANGES, '--', ...(include ? [] : files),
+  ], 'commit');
 }
 
 function normalizeShellCommand(args) {
@@ -1601,17 +1673,17 @@ const GIT_READ_SUBCOMMANDS = new Set([
   'format-patch',
 ]);
 
-function inspectSingleCommandUnit(unit, currentDir, depth) {
+async function inspectSingleCommandUnit(unit, currentDir, depth) {
   const shellBlock = checkShellSecretAccess(unit, currentDir);
   if (shellBlock) return shellBlock;
 
   const wrapped = extractWrappedSubcommand(unit);
   if (wrapped) {
-    const innerBlock = inspectCommandString(wrapped, currentDir, depth + 1);
+    const innerBlock = await inspectCommandString(wrapped, currentDir, depth + 1);
     if (innerBlock) return innerBlock;
   }
 
-  const gitCmd = parseGitCommand(unit);
+  const gitCmd = parseGitCommand(unit, currentDir);
   if (gitCmd) {
     if (
       gitCmd.subcommand === 'config' &&
@@ -1639,7 +1711,7 @@ function inspectSingleCommandUnit(unit, currentDir, depth) {
       const blockReason = inspectGitAdd(repoDir, gitCmd.subArgs);
       if (blockReason) return blockReason;
     } else if (gitCmd.subcommand === 'commit' || gitCmd.subcommand === 'push') {
-      const blockReason = inspectGitCommitOrPush(
+      const blockReason = await inspectGitCommitOrPush(
         repoDir,
         gitCmd.subcommand,
         gitCmd.subArgs,
@@ -1652,7 +1724,7 @@ function inspectSingleCommandUnit(unit, currentDir, depth) {
   return null;
 }
 
-function inspectCommandString(cmd, initialCwd, depth = 0) {
+async function inspectCommandString(cmd, initialCwd, depth = 0) {
   if (!cmd || depth > 4) return null;
 
   let currentDir = initialCwd || process.cwd();
@@ -1671,23 +1743,23 @@ function inspectCommandString(cmd, initialCwd, depth = 0) {
 
     const subs = extractCommandSubstitutions(seg);
     for (const sub of subs) {
-      const subBlock = inspectCommandString(sub, currentDir, depth + 1);
+      const subBlock = await inspectCommandString(sub, currentDir, depth + 1);
       if (subBlock) return subBlock;
     }
 
     const pipeParts = splitPipeParts(seg);
     if (pipeParts.length > 1) {
       for (const part of pipeParts) {
-        const partBlock = inspectSingleCommandUnit(part, currentDir, depth);
+        const partBlock = await inspectSingleCommandUnit(part, currentDir, depth);
         if (partBlock) return partBlock;
       }
       const wrappedFull = extractWrappedSubcommand(seg);
       if (wrappedFull) {
-        const innerBlock = inspectCommandString(wrappedFull, currentDir, depth + 1);
+        const innerBlock = await inspectCommandString(wrappedFull, currentDir, depth + 1);
         if (innerBlock) return innerBlock;
       }
     } else {
-      const unitBlock = inspectSingleCommandUnit(seg, currentDir, depth);
+      const unitBlock = await inspectSingleCommandUnit(seg, currentDir, depth);
       if (unitBlock) return unitBlock;
     }
   }
@@ -1695,10 +1767,11 @@ function inspectCommandString(cmd, initialCwd, depth = 0) {
   return null;
 }
 
-function handleRunCommand(args, initialCwd) {
+async function handleRunCommand(args, initialCwd) {
+  agentDeadline = performance.now() + 12000;
   const cmd = normalizeShellCommand(args);
   if (!cmd) return invalidInput();
-  const blockReason = inspectCommandString(cmd, initialCwd);
+  const blockReason = await inspectCommandString(cmd, initialCwd);
   return blockReason ? respondDeny(blockReason) : respondAllow();
 }
 
@@ -1905,75 +1978,64 @@ function handleApplyPatch(args, baseDir) {
   return respondAllow();
 }
 
-function runNativeGitPreCommit() {
-  activeProtocol = 'git-native';
-  activeToolName = 'git-pre-commit';
-  try {
-    const blockReason = inspectGitCommitOrPush(process.cwd(), 'commit', []);
-    if (blockReason) {
-      appendAuditLog({ protocol: 'git-native', tool: 'pre-commit', reason: blockReason });
-      process.stderr.write(blockReason + '\n');
-      process.exit(1);
-    }
-    process.exit(0);
-  } catch (err) {
-    const msg = `🔒 [安全門禁 v3.1] Fail-Closed：Git pre-commit 檢查發生異常：${err?.message || err}`;
-    appendAuditLog({ protocol: 'git-native', tool: 'pre-commit', reason: msg });
-    process.stderr.write(msg + '\n');
-    process.exit(1);
+async function inspectPushUpdates(repoDir, input) {
+  const format = runGit(repoDir, ['rev-parse', '--show-object-format'])?.trim();
+  if (!['sha1', 'sha256'].includes(format)) return gitFailure('pre-push');
+  if (input === '') {
+    // An actual no-op push has no updates. Keep the standalone HEAD check for manual use.
+    return process.argv.includes('--from-git') ? null : inspectPushCommand(repoDir, []);
   }
+  const length = format === 'sha256' ? 64 : 40;
+  const oid = new RegExp(`^[a-fA-F0-9]{${length}}$`);
+  const zero = '0'.repeat(length);
+  const ranges = new Set();
+  for (const line of input.replace(/\r?\n$/, '').split(/\r?\n/)) {
+    const columns = line.split(' ');
+    if (columns.length !== 4 || columns.some((s) => !s || /\s/.test(s))) return gitFailure('pre-push stdin');
+    const [localRef, local, , remote] = columns;
+    if (!oid.test(local) || !oid.test(remote)) return gitFailure('pre-push OID');
+    if (local === zero) {
+      if (remote === zero || localRef !== '(delete)') return gitFailure('pre-push delete');
+      continue;
+    }
+    if (localRef === '(delete)') return gitFailure('pre-push delete');
+    // A different remote's tracking ref does not prove the destination has this history.
+    ranges.add(remote === zero ? local : `${remote}..${local}`);
+  }
+  for (const range of ranges) {
+    const tip = range.split('..').at(-1);
+    const commit = commitId(repoDir, tip);
+    if (!commit) return gitFailure('pre-push commit');
+    let tag = tip.toLowerCase();
+    while (tag !== commit) {
+      const text = runGit(repoDir, ['cat-file', 'tag', tag]);
+      const next = text?.match(/^object ([0-9a-f]{40}|[0-9a-f]{64})\n/)?.[1];
+      if (!next) return gitFailure('pre-push tag');
+      const hits = scanSecretsInText(text, '(annotated tag)');
+      if (hits.length) return blockedFindings(hits, 'push');
+      tag = next;
+    }
+    const blocked = await inspectGitLogRange(repoDir, [range]);
+    if (blocked) return blocked;
+  }
+  return null;
 }
 
-function runNativeGitPrePush() {
+async function runNativeGit(tool) {
   activeProtocol = 'git-native';
-  activeToolName = 'git-pre-push';
+  activeToolName = tool;
+  let reason;
   try {
-    const repoDir = process.cwd();
-    let stdinText = '';
-    try {
-      stdinText = fs.readFileSync(0, 'utf8');
-    } catch {
-      stdinText = '';
-    }
-
-    const lines = stdinText
-      .split(/\r?\n/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    if (lines.length > 0 && isGitRepo(repoDir)) {
-      for (const line of lines) {
-        const parts = line.split(/\s+/);
-        if (parts.length < 4) continue;
-        const [localRef, localOid, remoteRef, remoteOid] = parts;
-        if (/^0+$/.test(localOid)) continue;
-
-        const isNewRemoteRef = /^0+$/.test(remoteOid);
-        const logArgsBase = isNewRemoteRef
-          ? ['log', localOid, '--not', '--remotes']
-          : ['log', `${remoteOid}..${localOid}`];
-        const blockReason = inspectGitLogRange(repoDir, logArgsBase, `pre-push ${localRef}→${remoteRef}`);
-        if (blockReason) {
-          appendAuditLog({ protocol: 'git-native', tool: 'pre-push', reason: blockReason });
-          process.stderr.write(blockReason + '\n');
-          process.exit(1);
-        }
-      }
-      process.exit(0);
-    }
-
-    const blockReason = inspectGitCommitOrPush(repoDir, 'push', []);
-    if (blockReason) {
-      appendAuditLog({ protocol: 'git-native', tool: 'pre-push', reason: blockReason });
-      process.stderr.write(blockReason + '\n');
-      process.exit(1);
-    }
-    process.exit(0);
-  } catch (err) {
-    const msg = `🔒 [安全門禁 v3.1] Fail-Closed：Git pre-push 檢查發生異常：${err?.message || err}`;
-    appendAuditLog({ protocol: 'git-native', tool: 'pre-push', reason: msg });
-    process.stderr.write(msg + '\n');
-    process.exit(1);
+    reason = tool === 'pre-commit'
+      ? await inspectGitCommitOrPush(process.cwd(), 'commit', [])
+      : await inspectPushUpdates(process.cwd(), fs.readFileSync(0, 'utf8'));
+  } catch {
+    reason = gitFailure(tool);
+  }
+  if (reason) {
+    appendAuditLog({ protocol: activeProtocol, tool, reason });
+    process.stderr.write(safeReason(reason) + '\n');
+    process.exitCode = 1;
   }
 }
 
@@ -1992,7 +2054,7 @@ function runStandaloneScan() {
   let filesScanned = 0;
   const sensitiveFiles = [];
   const findings = [];
-  const inGit = isGitRepo(rootDir);
+  const inGit = Boolean(workTreeRoot(rootDir));
 
   function isGitIgnored(relPath) {
     if (!inGit) return false;
@@ -2067,16 +2129,16 @@ function runStandaloneScan() {
   process.exit(clean ? 0 : 1);
 }
 
-function main() {
+async function main() {
   if (process.argv.includes('--version') || process.argv.includes('-v')) {
     console.log(`zack-ai-lab-safeguard ${SAFEGUARD_VERSION}`);
     process.exit(0);
   }
   if (process.argv.includes('--git-pre-commit')) {
-    return runNativeGitPreCommit();
+    return runNativeGit('pre-commit');
   }
   if (process.argv.includes('--git-pre-push')) {
-    return runNativeGitPrePush();
+    return runNativeGit('pre-push');
   }
   if (process.argv.includes('--scan')) {
     return runStandaloneScan();
@@ -2146,9 +2208,7 @@ function main() {
   }
 }
 
-try {
-  main();
-} catch {
+main().catch(() => {
   const message = '🔒 [安全門禁 v3.1] Fail-Closed：安全門禁執行發生未預期錯誤，拒絕放行。';
   if (process.argv.slice(2).some((a) => ['--scan', '--git-pre-commit', '--git-pre-push'].includes(a))) {
     process.stderr.write(message + '\n');
@@ -2156,4 +2216,4 @@ try {
   } else {
     respondDeny(message);
   }
-}
+});
